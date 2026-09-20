@@ -1,7 +1,7 @@
 import { accountBalance, netWorth, remove } from "../../core/ledger"
 import { CURRENCIES, formatMoney, toMain } from "../../core/money"
 import type { Data } from "../../core/types"
-import { accountForm, rateForm } from "../forms"
+import { accountForm, correctionForm, rateForm } from "../forms"
 import { useStore, useVimList, type Store } from "../store"
 import { C, fit, rfit } from "../theme"
 import type { TabProps } from "./Home"
@@ -34,6 +34,7 @@ export function Accounts({ active, width }: TabProps) {
       if (ch === "r") return store.openForm(rateForm(store))
       if (ch === "R") return void fetchRates(store)
       const a = data.accounts[i]
+      if (ch === "c") return data.accounts.length ? store.openForm(correctionForm(store, a)) : undefined
       if (a && (ch === "e" || key.name === "return")) store.openForm(accountForm(store, a))
     },
   })

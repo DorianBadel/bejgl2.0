@@ -34,11 +34,24 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 | `h` `l` `T` | log: previous, next, current month |
 | `/` `y` | log: find, same transaction again today |
 | `o` `l` `h` `x` | people: add debt, open debts, back, settle |
+| `c` | accounts: correct a balance |
 | `r` `R` | accounts: set a rate, fetch ECB rates |
 | `?` `q` | help, quit |
 
 In forms: `⏎` next field then save, `tab`/`⇧tab` move, `^s` save now, `esc` cancel, typing filters lists and `↑↓` or
 `^n ^p` choose.
+
+## Correcting a balance
+
+When an account has drifted from reality, press `c` on it in the accounts tab and type what the balance really is. The
+difference is booked as a *Balance correction*. It moves the balance but is left out of the month's income and spending,
+since it is neither. Corrections can be deleted (`dd`) but not edited.
+
+## Tiling
+
+Each tab has a minimum width. When the terminal has room for two or more, they are shown side by side, and on tall
+terminals in rows as well. `1`–`6` and `tab` work the same either way: they move the focus, and the view scrolls when
+the pane you ask for is off screen. A terminal only one pane wide, such as a phone, shows a single full-screen tab.
 
 ## Data
 

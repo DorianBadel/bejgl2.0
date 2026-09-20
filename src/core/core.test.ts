@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { addMonths, nextOccurrence, parseDate } from "./dates"
-import { accountBalance, addTransaction, deleteBlocker, emptyData, materialiseRecurring, netWorth, personBalance, remove, upsert } from "./ledger"
-import { convert, formatMinor, parseAmount } from "./money"
+import { accountBalance, addTransaction, correctBalance, monthTotals, deleteBlocker, emptyData, materialiseRecurring, netWorth, personBalance, remove, upsert } from "./ledger"
+import { convert, formatMinor, parseAmount, parseBalance } from "./money"
 import type { Data } from "./types"
 
 function fixture(): Data {
@@ -91,6 +91,27 @@ test("person balance nets unsettled debts in main currency", () => {
   d = upsert(d, "debts", { personId: pid, direction: "i_owe", amount: 100_00, currency: "NOK", note: "", date: "2026-09-01", settled: false })
   d = upsert(d, "debts", { personId: pid, direction: "they_owe", amount: 999_00, currency: "EUR", note: "", date: "2026-09-01", settled: true })
   expect(personBalance(d, pid)).toBe(20_00)
+})
+
+test("balance correction books the difference without touching month totals", () => {
+  let d = fixture()
+  d = correctBalance(d, "eur", 80_50, "2026-09-10")
+  expect(accountBalance(d, "eur")).toBe(80_50)
+  expect(d.transactions[0]).toMatchObject({ type: "expense", amount: 19_50, adjustment: true })
+  d = correctBalance(d, "eur", -5_00, "2026-09-11")
+  expect(accountBalance(d, "eur")).toBe(-5_00)
+  d = correctBalance(d, "eur", 0, "2026-09-12")
+  expect(d.transactions[2]).toMatchObject({ type: "income", amount: 5_00 })
+  expect(monthTotals(d, "2026-09")).toEqual({ income: 0, expense: 0 })
+  expect(() => correctBalance(d, "eur", 0)).toThrow("already matches")
+})
+
+test("parseBalance allows zero and negatives", () => {
+  expect(parseBalance("1 234,5")).toBe(123450)
+  expect(parseBalance("0")).toBe(0)
+  expect(parseBalance("-89.70")).toBe(-8970)
+  expect(parseBalance("12.345")).toBeNull()
+  expect(parseBalance("abc")).toBeNull()
 })
 
 test("parseDate shortcuts", () => {

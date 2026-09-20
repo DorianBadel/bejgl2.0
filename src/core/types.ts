@@ -35,6 +35,8 @@ export interface Transaction {
   toAmount?: number
   note: string
   recurringId?: string
+  /** balance correction: moves the account balance but is not counted as income or spending */
+  adjustment?: boolean
   createdAt: number
 }
 

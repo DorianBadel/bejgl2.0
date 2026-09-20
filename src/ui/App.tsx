@@ -11,15 +11,18 @@ import { People } from "./tabs/People"
 import { Repeats } from "./tabs/Repeats"
 import { Transactions } from "./tabs/Transactions"
 import { C, fit } from "./theme"
+import { firstVisible, tile } from "./tiling"
 
+// minW: the narrowest a pane stays readable, border included. Wider terminals tile several panes.
 const TABS = [
-  { name: "home", view: Home, hints: "" },
-  { name: "log", view: Transactions, hints: "h/l month · / find · e edit · y again · dd del" },
-  { name: "accounts", view: Accounts, hints: "n new · e edit · dd del · r rate · R fetch rates" },
-  { name: "categories", view: Categories, hints: "n new · e edit · dd del" },
-  { name: "repeats", view: Repeats, hints: "n new · e edit · dd del" },
-  { name: "people", view: People, hints: "n person · o debt · l open · x settle · dd del" },
+  { name: "home", view: Home, minW: 52, hints: "" },
+  { name: "log", view: Transactions, minW: 56, hints: "h/l month · / find · e edit · y again · dd del" },
+  { name: "accounts", view: Accounts, minW: 52, hints: "n new · e edit · c correct balance · r rate · R fetch" },
+  { name: "categories", view: Categories, minW: 36, hints: "n new · e edit · dd del" },
+  { name: "repeats", view: Repeats, minW: 60, hints: "n new · e edit · dd del" },
+  { name: "people", view: People, minW: 44, hints: "n person · o debt · l open · x settle · dd del" },
 ]
+const MIN_WIDTHS = TABS.map((t) => t.minW)
 
 const HELP: [string, string][] = [
   ["a  i  t", "add expense · income · transfer"],
@@ -31,6 +34,7 @@ const HELP: [string, string][] = [
   ["h l", "prev · next month (log)"],
   ["/  y", "find · same again today (log)"],
   ["o  x", "add debt · settle (people)"],
+  ["c", "correct a balance (accounts)"],
   ["r  R", "set · fetch rates (accounts)"],
   ["", ""],
   ["in forms", ""],
@@ -79,6 +83,11 @@ export function App({ initial, persist = true, notice }: { initial: Data; persis
 
   const bodyH = height - 3
   const compact = width < 66
+  const first = useRef(0)
+  first.current = firstVisible(MIN_WIDTHS, first.current, tab, width, bodyH)
+  const tiles = tile(MIN_WIDTHS, first.current, width, bodyH)
+  // a lone pane needs no frame; that is also the phone layout
+  const framed = tiles.length > 1
   return (
     <StoreContext.Provider value={store}>
       <box width={width} height={height} backgroundColor={C.bg} flexDirection="column">
@@ -87,19 +96,34 @@ export function App({ initial, persist = true, notice }: { initial: Data; persis
             <b> ◯ bejgl </b>
           </span>
           {TABS.map((t, i) => (
-            <span key={t.name} fg={i === tab ? C.text : C.faint} bg={i === tab ? C.sel : undefined}>
+            <span key={t.name} fg={i === tab ? C.text : tiles.some((x) => x.index === i) ? C.dim : C.faint} bg={i === tab ? C.sel : undefined}>
               {compact && i !== tab ? ` ${i + 1} ` : ` ${i + 1} ${t.name} `}
             </span>
           ))}
         </text>
         <box height={1} />
-        <box height={bodyH} flexDirection="column" overflow="hidden">
+        <box height={bodyH} width={width}>
           {TABS.map((t, i) => {
-            // inactive tabs stay mounted (hidden) so selection and month survive tab switches
+            // Panes are absolutely placed siblings and never unmount, so a pane keeps its
+            // cursor and month while the layout reflows around it or scrolls it off screen.
             const View = t.view
+            const at = tiles.find((x) => x.index === i)
+            const edge = framed ? 2 : 0
             return (
-              <box key={t.name} visible={i === tab} flexDirection="column">
-                <View active={i === tab} width={width} height={bodyH} />
+              <box
+                key={t.name}
+                position="absolute"
+                visible={!!at}
+                left={at?.left ?? 0}
+                top={at?.top ?? 0}
+                width={at?.width ?? width}
+                height={at?.height ?? bodyH}
+                // border props are only passed when framed: a borderStyle alone is enough to draw one
+                {...(framed ? { border: true, borderStyle: "rounded" as const, borderColor: i === tab ? C.accent : C.line, title: ` ${i + 1} ${t.name} ` } : { border: false })}
+                flexDirection="column"
+                overflow="hidden"
+              >
+                <View active={i === tab} visible={!!at} width={(at?.width ?? width) - edge} height={(at?.height ?? bodyH) - edge} />
               </box>
             )
           })}

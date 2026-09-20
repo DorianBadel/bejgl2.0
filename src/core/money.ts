@@ -23,6 +23,13 @@ export function parseAmount(input: string): number | null {
   return total > 0 ? total : null
 }
 
+/** Parses a balance, which unlike an amount may be zero or negative: "1 234,50", "-89.7". Null when invalid. */
+export function parseBalance(input: string): number | null {
+  const s = input.replace(/\s/g, "").replace(",", ".").replace("−", "-")
+  if (!/^-?(\d+\.?\d{0,2}|\.\d{1,2})$/.test(s)) return null
+  return Math.round(parseFloat(s) * 100)
+}
+
 /** "1 234.50" — space-grouped, always two decimals. */
 export function formatMinor(minor: number): string {
   const neg = minor < 0

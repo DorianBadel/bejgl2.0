@@ -73,7 +73,7 @@ export function monthTotals(d: Data, month: string): { income: number; expense: 
   let income = 0
   let expense = 0
   for (const t of d.transactions) {
-    if (monthKey(t.date) !== month) continue
+    if (monthKey(t.date) !== month || t.adjustment) continue
     if (t.type === "income") income += txMain(d, t)
     else if (t.type === "expense") expense += txMain(d, t)
   }
@@ -84,7 +84,7 @@ export function monthTotals(d: Data, month: string): { income: number; expense: 
 export function categorySpend(d: Data, month: string): { category: Category | undefined; total: number }[] {
   const totals = new Map<string, number>()
   for (const t of d.transactions) {
-    if (t.type !== "expense" || monthKey(t.date) !== month) continue
+    if (t.type !== "expense" || t.adjustment || monthKey(t.date) !== month) continue
     const k = t.categoryId ?? ""
     totals.set(k, (totals.get(k) ?? 0) + txMain(d, t))
   }
@@ -128,6 +128,15 @@ export function addTransaction(d: Data, draft: TxDraft): Data {
 
 export function updateTransaction(d: Data, id: string, draft: TxDraft): Data {
   return { ...d, transactions: d.transactions.map((t) => (t.id === id ? { ...t, ...normaliseTx(d, draft) } : t)) }
+}
+
+/** Books whatever difference brings the account to `newBalance` (minor units). */
+export function correctBalance(d: Data, accountId: string, newBalance: number, date: string = today()): Data {
+  if (!accountById(d, accountId)) throw new Error("no such account")
+  const diff = newBalance - accountBalance(d, accountId)
+  if (diff === 0) throw new Error("balance already matches")
+  const tx: Transaction = { id: newId(), type: diff > 0 ? "income" : "expense", date, amount: Math.abs(diff), accountId, note: "", adjustment: true, createdAt: Date.now() }
+  return { ...d, transactions: [...d.transactions, tx] }
 }
 
 export function deleteTransaction(d: Data, id: string): Data {

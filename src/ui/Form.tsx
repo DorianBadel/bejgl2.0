@@ -35,6 +35,8 @@ export interface FormSpec {
   fields: Field[]
   /** Enter advances through the first `quick` fields and saves from any later one. Defaults to all but the last. */
   quick?: number
+  /** index of the field that starts focused */
+  focus?: number
   /** Return a string to reject with that message. */
   onSubmit: (v: Values) => string | void
 }
@@ -85,7 +87,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
     texts: Object.fromEntries(spec.fields.map((f) => [f.key, f.initial ?? ""])),
     // hi -1 = untouched: resolves to the initial option once the options are known
     picks: Object.fromEntries(spec.fields.filter((f) => f.type === "pick").map((f) => [f.key, { query: "", hi: -1 }])),
-    focus: 0,
+    focus: spec.focus ?? 0,
     error: null,
   }
   const [, redraw] = useReducer((n: number) => n + 1, 0)

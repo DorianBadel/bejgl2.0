@@ -1,5 +1,5 @@
-import { PALETTE, accountBalance, accountById, addTransaction, materialiseRecurring, recentFirst, setRate, updateTransaction, upsert } from "../core/ledger"
-import { CURRENCIES, convert, formatMoney, minorToInput, parseAmount, symbol } from "../core/money"
+import { PALETTE, accountBalance, accountById, addTransaction, correctBalance, materialiseRecurring, recentFirst, setRate, updateTransaction, upsert } from "../core/ledger"
+import { CURRENCIES, convert, formatMoney, minorToInput, parseAmount, parseBalance, symbol } from "../core/money"
 import type { Account, Category, Data, Debt, Freq, Person, Recurring, Transaction, TxType } from "../core/types"
 import type { FormSpec, Option } from "./Form"
 import type { Store } from "./store"
@@ -203,3 +203,37 @@ export function rateForm(store: Store): FormSpec {
   }
 }
 
+
+/** Type what the balance really is; the difference is booked as a correction. */
+export function correctionForm(store: Store, account?: Account): FormSpec {
+  const d = store.data
+  return {
+    title: "correct balance",
+    fields: [
+      { key: "account", label: "Account", type: "pick", options: accountOptions(d), initial: account?.id },
+      {
+        key: "balance", label: "Real balance", type: "text", placeholder: "what the account shows",
+        suffix: (v) => {
+          const cur = currencyOf(d, v.account)
+          const now = accountBalance(d, v.account ?? "")
+          const real = parseBalance(v.balance ?? "")
+          if (real === null) return `now ${formatMoney(now, cur)}`
+          const diff = real - now
+          return `${symbol(cur)}  ${diff === 0 ? "no change" : (diff > 0 ? "+" : "−") + formatMoney(Math.abs(diff), cur)}`
+        },
+      },
+      { key: "date", label: "Date", type: "date", initial: "" },
+    ],
+    quick: 1,
+    // the account is preselected from the cursor, so typing can start right away
+    focus: account ? 1 : 0,
+    onSubmit: (v) => {
+      const real = parseBalance(v.balance!)
+      if (real === null) return "enter a balance like 1234.50"
+      const cur = currencyOf(d, v.account)
+      const diff = real - accountBalance(d, v.account!)
+      if (diff === 0) return "balance already matches"
+      store.commit((x) => correctBalance(x, v.account!, real, v.date), `corrected by ${diff > 0 ? "+" : "−"}${formatMoney(Math.abs(diff), cur)}`)
+    },
+  }
+}

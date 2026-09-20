@@ -15,7 +15,7 @@ export function TxRow({ t, width, selected, showDate }: { t: Transaction; width:
   const category = categoryById(data, t.categoryId)
   const to = accountById(data, t.toAccountId)
   const color = t.type === "transfer" ? C.transfer : (category?.color ?? C.dim)
-  const title = t.type === "transfer" ? `${account?.name ?? "?"} → ${to?.name ?? "?"}` : (category?.name ?? "Uncategorised")
+  const title = t.adjustment ? "Balance correction" : t.type === "transfer" ? `${account?.name ?? "?"} → ${to?.name ?? "?"}` : (category?.name ?? "Uncategorised")
   const sign = t.type === "income" ? "+" : t.type === "expense" ? "−" : ""
   const amount = sign + formatMoney(t.amount, account?.currency ?? data.mainCurrency)
   const amountColor = t.type === "income" ? C.income : t.type === "expense" ? C.expense : C.transfer
@@ -27,7 +27,7 @@ export function TxRow({ t, width, selected, showDate }: { t: Transaction; width:
     <text height={1} bg={selected ? C.sel : undefined} fg={C.text}>
       <span fg={selected ? C.accent : C.bg}>{selected ? "▌" : " "}</span>
       {showDate ? <span fg={C.faint}>{fit(t.date.slice(8) + "." + t.date.slice(5, 7), dateW)}</span> : null}
-      <span fg={color}>● </span>
+      <span fg={color}>{t.adjustment ? "≈ " : "● "}</span>
       {fit(title, titleW)}
       <span fg={C.dim}>{fit(note, noteW)}</span>
       <span fg={amountColor}>{rfit(amount, 15)}</span>
@@ -64,6 +64,8 @@ export function Transactions({ active, width, height }: TabProps) {
       if (key.name === "escape" && query) return setQuery("")
       const t = list[i]
       if (!t) return
+      // a correction is derived from a balance, so there is nothing sensible to edit
+      if (t.adjustment && (ch === "e" || ch === "y" || key.name === "return")) return store.toast("corrections can't be edited · dd, then c on accounts", "warn")
       if (ch === "e" || key.name === "return") return store.openForm(editTxForm(store, t))
       if (ch === "y") return store.openForm(duplicateTxForm(store, t))
     },
