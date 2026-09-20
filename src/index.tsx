@@ -3,8 +3,12 @@ import { createCliRenderer } from "@opentui/core"
 import { createRoot } from "@opentui/react"
 import { materialiseRecurring } from "./core/ledger"
 import { dataPath, load, save } from "./core/storage"
+import { readConfig } from "./core/sync"
+import { runCli } from "./cli"
 import { nativeLibOverride, prepareNativeLib } from "./native"
 import { App } from "./ui/App"
+
+if (await runCli(process.argv.slice(2))) process.exit()
 
 prepareNativeLib()
 
@@ -28,4 +32,4 @@ const renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 30 }).
   if (lib) console.error("If symbols are missing, the library does not match the installed @opentui/core: rebuild it (see README, Devices).")
   process.exit(1)
 })
-createRoot(renderer).render(<App initial={due.data} notice={due.added ? `${due.added} repeat${due.added > 1 ? "s" : ""} booked` : undefined} />)
+createRoot(renderer).render(<App initial={due.data} sync={readConfig()} notice={due.added ? `${due.added} repeat${due.added > 1 ? "s" : ""} booked` : undefined} />)

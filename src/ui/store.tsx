@@ -1,7 +1,9 @@
 import type { KeyEvent } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
+import { merge3, sameData } from "../core/merge"
 import { save } from "../core/storage"
+import { syncOnce, type SyncConfig } from "../core/sync"
 import type { Data } from "../core/types"
 import { kickDonut } from "./Donut"
 import type { FormSpec } from "./Form"
@@ -18,14 +20,24 @@ export interface Store {
   dateHint: { current?: string }
   /** lets a tab claim the keyboard for inline typing such as search */
   setCapture: (on: boolean) => void
+  sync: SyncState
   /** true while a form, overlay or capture owns the keyboard */
   modal: boolean
+}
+
+export type SyncStatus = "off" | "synced" | "syncing" | "pending" | "offline"
+export interface SyncState {
+  status: SyncStatus
+  /** Runs a round now; resolves when it is over, whatever the outcome. */
+  now: () => Promise<void>
+  /** Local changes that have not reached the remote yet. */
+  dirty: () => boolean
 }
 
 export const StoreContext = createContext<Store>(null as never)
 export const useStore = () => useContext(StoreContext)
 
-export function useStoreState(initial: Data, persist: boolean) {
+export function useStoreState(initial: Data, persist: boolean, syncConfig: SyncConfig | null = null) {
   const [data, setData] = useState(initial)
   const dataRef = useRef(initial)
   const past = useRef<Data[]>([])
@@ -36,13 +48,63 @@ export function useStoreState(initial: Data, persist: boolean) {
     setToast({ message, tone, id: Date.now() })
   }, [])
 
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(syncConfig ? "pending" : "off")
+  const running = useRef<Promise<void> | null>(null)
+  const dirty = useRef(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const syncNow = useCallback((): Promise<void> => {
+    if (!syncConfig) return Promise.resolve()
+    if (running.current) return running.current
+    if (timer.current) clearTimeout(timer.current)
+    setSyncStatus("syncing")
+    dirty.current = false
+    running.current = syncOnce(syncConfig, () => dataRef.current).then((res) => {
+      running.current = null
+      if (res.status !== "synced") {
+        dirty.current = true
+        setSyncStatus("offline")
+        return
+      }
+      // edits made while the push was in flight are merged on top, never overwritten
+      const movedOn = dataRef.current !== res.snapshot
+      const next = movedOn ? merge3(dataRef.current, res.data, res.snapshot).data : res.data
+      if (!sameData(next, dataRef.current)) {
+        dataRef.current = next
+        setData(next)
+        if (persist) save(next)
+        // undoing past a pull would push the other device's entries out as deletions
+        past.current = []
+        future.current = []
+        if (res.pulled) toast(res.conflicts ? `synced · ${res.conflicts} clash(es), kept this device's` : "synced from your other device", res.conflicts ? "warn" : "ok")
+      }
+      setSyncStatus(movedOn ? "pending" : "synced")
+      if (movedOn) schedule()
+    })
+    return running.current
+  }, [syncConfig, persist, toast])
+
+  const schedule = useCallback(() => {
+    if (!syncConfig) return
+    dirty.current = true
+    setSyncStatus((s) => (s === "syncing" ? s : "pending"))
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(() => void syncNow(), 3000)
+  }, [syncConfig, syncNow])
+
+  useEffect(() => {
+    void syncNow()
+    return () => void (timer.current && clearTimeout(timer.current))
+  }, [])
+
   const apply = useCallback(
     (next: Data) => {
       dataRef.current = next
       setData(next)
       if (persist) save(next)
+      schedule()
     },
-    [persist],
+    [persist, schedule],
   )
 
   const commit = useCallback(
@@ -79,7 +141,8 @@ export function useStoreState(initial: Data, persist: boolean) {
     toast("redone")
   }, [apply, toast])
 
-  return { data, commit, undo, redo, toast, toastState }
+  const sync: SyncState = { status: syncStatus, now: syncNow, dirty: () => dirty.current || !!running.current }
+  return { data, commit, undo, redo, toast, toastState, sync }
 }
 
 /** Eases a displayed number toward `target` so balances roll instead of jumping. */

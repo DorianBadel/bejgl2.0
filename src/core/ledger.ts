@@ -190,7 +190,11 @@ export function materialiseRecurring(d: Data, upTo: string = today()): { data: D
     let next = r.nextDate
     // guard against runaway loops on corrupt data
     for (let i = 0; next <= upTo && i < 1000; i++) {
+      // The id and timestamp derive from the repeat and the date, so two devices that each book
+      // the same occurrence produce the identical record and sync merges them into one.
+      const id = `${r.id}-${next}`
       try {
+        if (data.transactions.some((t) => t.id === id)) throw new Error("already booked")
         data = addTransaction(data, {
           type: r.type,
           date: next,
@@ -201,9 +205,10 @@ export function materialiseRecurring(d: Data, upTo: string = today()): { data: D
           note: r.note,
           recurringId: r.id,
         })
+        data = { ...data, transactions: data.transactions.map((t, i, all) => (i === all.length - 1 ? { ...t, id, createdAt: fromISO(next).getTime() } : t)) }
         added++
       } catch {
-        // account vanished; skip the occurrence but keep advancing
+        // already booked elsewhere, or the account vanished: skip the occurrence but keep advancing
       }
       next = nextOccurrence(next, r.freq, Math.max(1, r.interval), anchor)
     }

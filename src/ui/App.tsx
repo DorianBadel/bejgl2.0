@@ -1,5 +1,6 @@
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useMemo, useRef, useState } from "react"
+import type { SyncConfig } from "../core/sync"
 import type { Data } from "../core/types"
 import { Form, type FormSpec } from "./Form"
 import { transferForm, txForm } from "./forms"
@@ -31,6 +32,7 @@ const HELP: [string, string][] = [
   ["^d ^u", "half page down · up"],
   ["n  e  dd", "new · edit · delete"],
   ["u  ^r", "undo · redo"],
+  ["S", "sync now"],
   ["h l", "prev · next month (log)"],
   ["/  y", "find · same again today (log)"],
   ["o  x", "add debt · settle (people)"],
@@ -46,10 +48,12 @@ const HELP: [string, string][] = [
   ["^s  esc", "save now · cancel"],
 ]
 
-export function App({ initial, persist = true, notice }: { initial: Data; persist?: boolean; notice?: string }) {
+const SYNC_LABEL = { off: "", synced: "✓ synced", syncing: "⇅ syncing", pending: "⇅", offline: "⇅ offline" }
+
+export function App({ initial, persist = true, notice, sync = null }: { initial: Data; persist?: boolean; notice?: string; sync?: SyncConfig | null }) {
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
-  const state = useStoreState(initial, persist)
+  const state = useStoreState(initial, persist, persist ? sync : null)
   const [tab, setTab] = useState(0)
   const [form, setForm] = useState<FormSpec | null>(null)
   const [help, setHelp] = useState(false)
@@ -57,20 +61,33 @@ export function App({ initial, persist = true, notice }: { initial: Data; persis
   const dateHint = useRef<string | undefined>(undefined)
 
   const store: Store = useMemo(
-    () => ({ data: state.data, commit: state.commit, undo: state.undo, redo: state.redo, toast: state.toast, openForm: setForm, dateHint, setCapture, modal: !!form || help || capture }),
-    [state.data, state.commit, state.undo, state.redo, state.toast, form, help, capture],
+    () => ({ data: state.data, commit: state.commit, undo: state.undo, redo: state.redo, toast: state.toast, sync: state.sync, openForm: setForm, dateHint, setCapture, modal: !!form || help || capture }),
+    [state.data, state.commit, state.undo, state.redo, state.toast, state.sync.status, form, help, capture],
   )
 
   useEffect(() => {
     if (notice) state.toast(notice)
   }, [])
 
+  // unsynced changes get one last chance to leave the device, but quitting never hangs on the network
+  const quitting = useRef(false)
+  const quit = async () => {
+    if (quitting.current) return renderer.destroy()
+    quitting.current = true
+    if (state.sync.dirty()) {
+      state.toast("syncing before quit… (q again to skip)")
+      await Promise.race([state.sync.now(), Bun.sleep(8000)])
+    }
+    renderer.destroy()
+  }
+
   useKeyboard((key) => {
-    if (key.ctrl && key.name === "c") return renderer.destroy()
+    if (key.ctrl && key.name === "c") return void quit()
     if (help) return setHelp(false)
     if (form || capture) return
     const ch = charOf(key)
-    if (ch === "q") return renderer.destroy()
+    if (ch === "q") return void quit()
+    if (ch === "S") return sync ? void state.sync.now() : state.toast("sync is off · bun start sync <git-url>", "warn")
     if (ch === "?") return setHelp(true)
     if (ch === "a") return setForm(txForm(store, "expense"))
     if (ch === "i") return setForm(txForm(store, "income"))
@@ -101,6 +118,11 @@ export function App({ initial, persist = true, notice }: { initial: Data; persis
             </span>
           ))}
         </text>
+        {state.sync.status !== "off" ? (
+          <text position="absolute" top={0} right={1} height={1} fg={state.sync.status === "offline" ? C.warn : state.sync.status === "synced" ? C.faint : C.accent}>
+            {compact ? SYNC_LABEL[state.sync.status].slice(0, 1) : SYNC_LABEL[state.sync.status]}
+          </text>
+        ) : null}
         <box height={1} />
         <box height={bodyH} width={width}>
           {TABS.map((t, i) => {

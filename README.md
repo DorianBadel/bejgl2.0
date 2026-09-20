@@ -31,6 +31,7 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 | `j` `k` `gg` `G` `^d` `^u` | move |
 | `n` `e` `dd` | new, edit, delete |
 | `u` `^r` | undo, redo |
+| `S` | sync now |
 | `h` `l` `T` | log: previous, next, current month |
 | `/` `y` | log: find, same transaction again today |
 | `o` `l` `h` `x` | people: add debt, open debts, back, settle |
@@ -63,10 +64,33 @@ export BEJGL_DATA=~/Sync/bejgl.json
 ```
 
 Amounts are stored as integer minor units. Writes are atomic (write, then rename), and each launch leaves a `.bak` copy
-of the last file that loaded cleanly. There is no merge logic: if two devices edit while offline, your sync tool will
-flag a conflict, so let one finish syncing before using the other.
+of the last file that loaded cleanly. To share it between devices, see *Sync between devices* below.
 
 All totals are shown in EUR. Rates are stored as units per 1 EUR and only change when you set or fetch them.
+
+## Sync between devices
+
+Data is per device until you turn sync on. Sync goes through a private git repository that holds nothing but
+`data.json`; bejgl drives `git` itself, using whatever access git already has on the device.
+
+```
+gh repo create bejgl-data --private          # once, anywhere
+bun start sync git@github.com:you/bejgl-data.git     # on the device that has your data, first
+bun start sync https://github.com/you/bejgl-data.git # then on each other device
+```
+
+Use the SSH form where you have SSH keys, and the HTTPS form where you logged in with `gh auth login` (as in Termux;
+run `gh auth setup-git` once so git can use that login). A device with no entries of its own takes the synced data as
+is; one that already has entries is merged in. Either way the previous file is kept as `data.json.before-sync`.
+
+After that it is automatic: bejgl syncs in the background at start, a few seconds after each change, and on quit. `S`
+syncs now, and the top right corner shows the state (`✓ synced`, `⇅` changes waiting, `⇅ offline`). Offline is fine:
+changes wait and go out next time.
+
+Devices are merged record by record against the last state they shared, so expenses logged on the phone and on the
+desktop while apart all survive, as do edits and deletions. Only the same record changed differently on two devices is
+a clash; the device you are on wins and tells you. Undo history is cleared when changes arrive from another device.
+`bun start sync off` stops syncing on a device and leaves its data alone.
 
 ### Coming from Bagels
 
