@@ -1,7 +1,7 @@
 // Pure functions over Data: every mutation returns a new Data, which keeps undo trivial.
 import { monthKey, nextOccurrence, fromISO, today } from "./dates"
 import { convert, toMain } from "./money"
-import type { Account, Category, Data, Debt, Person, Recurring, Transaction, TxDraft } from "./types"
+import type { Account, Category, Data, Debt, Person, Recurring, RecurringDebt, Transaction, TxDraft } from "./types"
 
 export const PALETTE = ["#e8a87c", "#85c7a1", "#7fb3d5", "#d98cb3", "#c9b458", "#a79ce0", "#e07a6e", "#6fc5c0", "#b8b8a0", "#d4a05a"]
 
@@ -20,6 +20,7 @@ export function emptyData(): Data {
     recurring: [],
     people: [],
     debts: [],
+    recurringDebts: [],
   }
 }
 
@@ -143,7 +144,7 @@ export function deleteTransaction(d: Data, id: string): Data {
   return { ...d, transactions: d.transactions.filter((t) => t.id !== id) }
 }
 
-type Coll = "accounts" | "categories" | "recurring" | "people" | "debts"
+type Coll = "accounts" | "categories" | "recurring" | "people" | "debts" | "recurringDebts"
 type Item<K extends Coll> = Data[K][number]
 
 export function upsert<K extends Coll>(d: Data, key: K, item: Omit<Item<K>, "id"> & { id?: string }): Data {
@@ -171,7 +172,10 @@ export function remove(d: Data, key: Coll, id: string): Data {
   const blocker = deleteBlocker(d, key, id)
   if (blocker) throw new Error(blocker)
   const next = { ...d, [key]: (d[key] as { id: string }[]).filter((x) => x.id !== id) } as Data
-  if (key === "people") next.debts = next.debts.filter((x) => x.personId !== id)
+  if (key === "people") {
+    next.debts = next.debts.filter((x) => x.personId !== id)
+    next.recurringDebts = next.recurringDebts.filter((x) => x.personId !== id)
+  }
   return next
 }
 
@@ -214,7 +218,22 @@ export function materialiseRecurring(d: Data, upTo: string = today()): { data: D
     }
     return next === r.nextDate ? r : { ...r, nextDate: next }
   })
-  return { data: { ...data, recurring }, added }
+  // repeating debts work the same way, and share the deterministic ids that keep sync from doubling them
+  const debts = [...data.debts]
+  const recurringDebts = (d.recurringDebts ?? []).map((r) => {
+    const anchor = fromISO(r.startDate).getDate()
+    let next = r.nextDate
+    for (let i = 0; next <= upTo && i < 1000; i++) {
+      const id = `${r.id}-${next}`
+      if (!debts.some((x) => x.id === id)) {
+        debts.push({ id, personId: r.personId, direction: r.direction, amount: r.amount, currency: r.currency, note: r.note, date: next, settled: false, recurringId: r.id })
+        added++
+      }
+      next = nextOccurrence(next, r.freq, Math.max(1, r.interval), anchor)
+    }
+    return next === r.nextDate ? r : { ...r, nextDate: next }
+  })
+  return { data: { ...data, recurring, debts, recurringDebts }, added }
 }
 
-export type { Account, Category, Data, Debt, Person, Recurring, Transaction }
+export type { Account, Category, Data, Debt, Person, Recurring, RecurringDebt, Transaction }

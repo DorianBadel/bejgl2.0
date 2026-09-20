@@ -71,6 +71,22 @@ export interface Debt {
   note: string
   date: string
   settled: boolean
+  /** booked by a repeating debt */
+  recurringId?: string
+}
+
+/** "Ana owes me 2 € every month": books a Debt on each occurrence. */
+export interface RecurringDebt {
+  id: string
+  personId: string
+  direction: DebtDirection
+  amount: number
+  currency: Currency
+  note: string
+  freq: Freq
+  interval: number
+  startDate: string
+  nextDate: string
 }
 
 export interface Data {
@@ -85,6 +101,7 @@ export interface Data {
   recurring: Recurring[]
   people: Person[]
   debts: Debt[]
+  recurringDebts: RecurringDebt[]
 }
 
 export type TxDraft = Omit<Transaction, "id" | "createdAt">

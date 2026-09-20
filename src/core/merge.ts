@@ -4,7 +4,7 @@
 import { emptyData } from "./ledger"
 import type { Data } from "./types"
 
-const COLLECTIONS = ["accounts", "categories", "transactions", "recurring", "people", "debts"] as const
+const COLLECTIONS = ["accounts", "categories", "transactions", "recurring", "people", "debts", "recurringDebts"] as const
 
 /** Stable JSON: key order must not make equal records look different. */
 export function canonical(value: unknown): string {
@@ -53,7 +53,7 @@ export function merge3(local: Data, remote: Data, base: Data | null): { data: Da
   const data: Data = { ...local }
   let conflicts = 0
   for (const key of COLLECTIONS) {
-    const res = mergeRecords<{ id: string }>(local[key], remote[key] ?? [], base ? (b[key] ?? []) : [])
+    const res = mergeRecords<{ id: string }>(local[key] ?? [], remote[key] ?? [], base ? (b[key] ?? []) : [])
     ;(data[key] as { id: string }[]) = res.items
     conflicts += res.conflicts
   }
@@ -69,5 +69,5 @@ export function merge3(local: Data, remote: Data, base: Data | null): { data: Da
 
 /** Nothing of the user's own in it yet: a fresh install that only holds the starter accounts and categories. */
 export function isPristine(d: Data): boolean {
-  return !d.transactions.length && !d.recurring.length && !d.people.length && !d.debts.length
+  return !d.transactions.length && !d.recurring.length && !d.people.length && !d.debts.length && !d.recurringDebts?.length
 }

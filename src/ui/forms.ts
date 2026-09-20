@@ -1,6 +1,6 @@
 import { PALETTE, accountBalance, accountById, addTransaction, correctBalance, materialiseRecurring, recentFirst, setRate, updateTransaction, upsert } from "../core/ledger"
 import { CURRENCIES, convert, formatMoney, minorToInput, parseAmount, parseBalance, symbol } from "../core/money"
-import type { Account, Category, Data, Debt, Freq, Person, Recurring, Transaction, TxType } from "../core/types"
+import type { Account, Category, Data, Debt, Freq, Person, Recurring, RecurringDebt, Transaction, TxType } from "../core/types"
 import type { FormSpec, Option } from "./Form"
 import type { Store } from "./store"
 import { C } from "./theme"
@@ -28,8 +28,8 @@ export function txForm(store: Store, type: "expense" | "income", existing?: Tran
       { key: "amount", label: "Amount", type: "amount", initial: from ? minorToInput(from.amount) : "", suffix: (v) => symbol(currencyOf(d, v.account)) },
       { key: "category", label: "Category", type: "pick", options: categoryOptions(categories), initial: from?.categoryId },
       { key: "note", label: "Note", type: "text", optional: true, initial: from?.note },
-      { key: "account", label: "Account", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId },
       { key: "date", label: "Date", type: "date", initial: existing?.date ?? (template ? "" : (store.dateHint.current ?? "")) },
+      { key: "account", label: "Account", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId },
     ],
     onSubmit: (v) => {
       const draft = { type, amount: parseAmount(v.amount!)!, categoryId: v.category, note: v.note!.trim(), accountId: v.account!, date: v.date!, recurringId: existing?.recurringId }
@@ -168,22 +168,53 @@ export function personForm(store: Store, existing?: Person): FormSpec {
   }
 }
 
-export function debtForm(store: Store, person: Person, existing?: Debt): FormSpec {
+const ADVERB: Record<Freq, string> = { daily: "daily", weekly: "weekly", monthly: "monthly", yearly: "yearly" }
+/** "monthly", or "every 2 weeks" */
+export const cadence = (freq: Freq, interval: number) => (interval === 1 ? ADVERB[freq] : `every ${interval} ${FREQ_LABEL[freq][1]}`)
+
+/**
+ * A debt, the rule of a repeating debt, or both at once: a new debt with Repeat set becomes a
+ * rule whose first occurrence is the date given. Pass `rule` to edit an existing rule.
+ */
+export function debtForm(store: Store, person: Person, existing?: Debt, rule?: RecurringDebt): FormSpec {
+  const from = existing ?? rule
+  const repeatable = !existing
   return {
-    title: `${existing ? "edit" : "new"} debt · ${person.name}`,
+    title: rule ? `edit repeating debt · ${person.name}` : `${existing ? "edit" : "new"} debt · ${person.name}`,
     quick: 2,
     fields: [
-      { key: "direction", label: "Who owes", type: "pick", initial: existing?.direction ?? "they_owe", options: [{ value: "they_owe", label: `${person.name} owes me`, color: C.income }, { value: "i_owe", label: `I owe ${person.name}`, color: C.expense }] },
-      { key: "amount", label: "Amount", type: "amount", initial: existing ? minorToInput(existing.amount) : "", suffix: (v) => symbol(v.currency ?? "") },
-      { key: "note", label: "Note", type: "text", optional: true, initial: existing?.note },
-      { key: "currency", label: "Currency", type: "pick", initial: existing?.currency ?? store.data.mainCurrency, options: CURRENCIES.map((c) => ({ value: c, label: c, hint: symbol(c) })) },
-      { key: "date", label: "Date", type: "date", initial: existing?.date ?? "" },
+      { key: "direction", label: "Who owes", type: "pick", initial: from?.direction ?? "they_owe", options: [{ value: "they_owe", label: `${person.name} owes me`, color: C.income }, { value: "i_owe", label: `I owe ${person.name}`, color: C.expense }] },
+      { key: "amount", label: "Amount", type: "amount", initial: from ? minorToInput(from.amount) : "", suffix: (v) => symbol(v.currency ?? "") },
+      { key: "note", label: "Note", type: "text", optional: true, initial: from?.note },
+      { key: "currency", label: "Currency", type: "pick", initial: from?.currency ?? store.data.mainCurrency, options: CURRENCIES.map((c) => ({ value: c, label: c, hint: symbol(c) })) },
+      { key: "date", label: rule ? "Starts" : "Date", type: "date", initial: existing?.date ?? rule?.startDate ?? "" },
+      {
+        key: "freq", label: "Repeat", type: "pick", initial: rule?.freq ?? "never", hidden: () => !repeatable,
+        options: [...(rule ? [] : [{ value: "never", label: "never" }]), ...(Object.keys(FREQ_LABEL) as Freq[]).map((f) => ({ value: f, label: `every ${FREQ_LABEL[f][0]}` }))],
+      },
+      { key: "interval", label: "Interval", type: "number", initial: String(rule?.interval ?? 1), hidden: (v) => !repeatable || v.freq === "never", suffix: (v) => (v.freq && v.freq !== "never" ? `× ${FREQ_LABEL[v.freq as Freq][0]}, from the date above` : "") },
     ],
     onSubmit: (v) => {
-      store.commit(
-        (x) => upsert(x, "debts", { id: existing?.id, personId: person.id, direction: v.direction as Debt["direction"], amount: parseAmount(v.amount!)!, currency: v.currency!, note: v.note!.trim(), date: v.date!, settled: existing?.settled ?? false }),
-        `debt ${existing ? "updated" : "saved"}`,
-      )
+      const core = { personId: person.id, direction: v.direction as Debt["direction"], amount: parseAmount(v.amount!)!, currency: v.currency!, note: v.note!.trim() }
+      if (!repeatable || v.freq === "never") {
+        store.commit((x) => upsert(x, "debts", { ...core, id: existing?.id, date: v.date!, settled: existing?.settled ?? false, recurringId: existing?.recurringId }), `debt ${existing ? "updated" : "saved"}`)
+        return
+      }
+      const interval = Math.round(Number(v.interval))
+      if (!(interval >= 1)) return "interval must be at least 1"
+      const startChanged = rule?.startDate !== v.date
+      const item = {
+        ...core, id: rule?.id, freq: v.freq as Freq, interval, startDate: v.date!,
+        // never re-book occurrences that already exist
+        nextDate: rule && (!startChanged || v.date! < rule.nextDate) ? rule.nextDate : v.date!,
+      }
+      let added = 0
+      const ok = store.commit((x) => {
+        const res = materialiseRecurring(upsert(x, "recurringDebts", item))
+        added = res.added
+        return res.data
+      })
+      if (ok) store.toast(`repeats ${cadence(item.freq, interval)}${added ? ` · ${added} booked` : ` · first on ${v.date}`}`)
     },
   }
 }

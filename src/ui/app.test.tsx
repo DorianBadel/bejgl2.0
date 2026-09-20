@@ -192,3 +192,61 @@ test("wide terminals tile panes and number keys move focus between them", async 
   expect(scrolled).not.toContain("─ 1 home ─")
   renderer.destroy()
 })
+
+test("a debt with Repeat set becomes a rule, books what is due, and shows on the repeats tab", async () => {
+  const { addMonths } = await import("../core/dates")
+  const { keys, frame, renderer, mockInput } = await boot(80, 30) // narrow enough that nothing tiles
+  const tab = () => act(async () => void (mockInput.pressTab(), await Bun.sleep(5)))
+  await keys.pressKey("6")
+  await keys.pressKey("n")
+  await keys.typeText("Ana")
+  await keys.pressEnter()
+
+  await keys.pressKey("o")
+  await keys.pressEnter() // Ana owes me
+  await keys.typeText("2")
+  await keys.pressEnter() // -> note
+  await keys.typeText("spotify")
+  await tab() // currency
+  await tab() // date
+  await keys.typeText(addMonths(today(), -2))
+  await tab() // repeat
+  await keys.typeText("month")
+  const form = await frame("repeat debt form")
+  expect(form).toContain("every month")
+  expect(form).toContain("Interval")
+  await keys.pressKey("s", { ctrl: true })
+
+  await act(async () => void (await Bun.sleep(400))) // let the toast finish typing
+  const people = await frame("booked")
+  expect(people).toContain("3 booked")
+  expect(people).toContain("6.00 €") // three open debts of 2 €
+  expect(people).toContain("spotify · monthly")
+
+  // settle one occurrence: the balance drops, the rule stays
+  await keys.pressKey("l")
+  await keys.pressKey("j")
+  await keys.pressKey("x")
+  expect(await frame("one settled")).toContain("4.00 €")
+
+  await keys.pressKey("5")
+  const repeats = await frame("repeats tab")
+  expect(repeats).toContain("Ana owes you · spotify")
+  // stopping the repeat keeps what was booked
+  await keys.pressKey("d")
+  await keys.pressKey("d")
+  await keys.pressKey("6")
+  const after = await frame("rule deleted")
+  expect(after).not.toContain("· monthly")
+  expect(after).toContain("4.00 €")
+  renderer.destroy()
+})
+
+test("the expense form asks for the date before the account", async () => {
+  const { keys, frame, renderer } = await boot()
+  await keys.pressKey("a")
+  const form = await frame("field order")
+  expect(form.indexOf("Date")).toBeGreaterThan(0)
+  expect(form.indexOf("Date")).toBeLessThan(form.indexOf("Account"))
+  renderer.destroy()
+})

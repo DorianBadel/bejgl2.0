@@ -114,6 +114,23 @@ test("parseBalance allows zero and negatives", () => {
   expect(parseBalance("abc")).toBeNull()
 })
 
+test("a repeating debt books one open debt per occurrence, once", () => {
+  let d = upsert(fixture(), "people", { name: "Ana" })
+  const personId = d.people[0]!.id
+  d = upsert(d, "recurringDebts", { personId, direction: "they_owe", amount: 2_00, currency: "EUR", note: "spotify", freq: "monthly", interval: 1, startDate: "2026-07-31", nextDate: "2026-07-31" })
+  const res = materialiseRecurring(d, "2026-09-20")
+  expect(res.added).toBe(2)
+  expect(res.data.debts.map((x) => x.date)).toEqual(["2026-07-31", "2026-08-31"])
+  expect(res.data.recurringDebts[0]!.nextDate).toBe("2026-09-30")
+  expect(personBalance(res.data, personId)).toBe(4_00)
+  expect(materialiseRecurring(res.data, "2026-09-20").added).toBe(0)
+  // settling one occurrence leaves the rule and the others alone
+  const settled = upsert(res.data, "debts", { ...res.data.debts[0]!, settled: true })
+  expect(personBalance(settled, personId)).toBe(2_00)
+  // deleting the person takes the rule along
+  expect(remove(settled, "people", personId).recurringDebts).toHaveLength(0)
+})
+
 test("parseDate shortcuts", () => {
   const base = "2026-09-20"
   expect(parseDate("", base)).toBe(base)

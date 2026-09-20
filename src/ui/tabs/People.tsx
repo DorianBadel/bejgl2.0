@@ -2,7 +2,7 @@ import { useState } from "react"
 import { dayLabel } from "../../core/dates"
 import { personBalance, remove, upsert } from "../../core/ledger"
 import { formatMoney } from "../../core/money"
-import { debtForm, personForm } from "../forms"
+import { cadence, debtForm, personForm } from "../forms"
 import { useStore, useVimList } from "../store"
 import { C, fit, rfit, windowStart } from "../theme"
 import type { TabProps } from "./Home"
@@ -31,15 +31,28 @@ export function People({ active, width, height }: TabProps) {
   // open debts first, newest first
   const debts = data.debts.filter((x) => x.personId === person?.id).sort((a, b) => Number(a.settled) - Number(b.settled) || (a.date < b.date ? 1 : -1))
 
+  // repeating rules lead the list, then the debts themselves
+  const rules = data.recurringDebts.filter((x) => x.personId === person?.id)
+  const rows = rules.length + debts.length
+
   const [dIndex] = useVimList({
     active: active && pane === "debts",
-    count: debts.length,
-    onDelete: (i) => store.commit((d) => remove(d, "debts", debts[i]!.id), "debt deleted · u to undo"),
+    count: rows,
+    onDelete: (i) =>
+      i < rules.length
+        ? store.commit((d) => remove(d, "recurringDebts", rules[i]!.id), "repeat stopped · booked debts stay")
+        : store.commit((d) => remove(d, "debts", debts[i - rules.length]!.id), "debt deleted · u to undo"),
     onKey: (ch, key, i) => {
       if (ch === "h" || key.name === "escape" || key.name === "left") return setPane("people")
       if (!person) return
       if (ch === "n" || ch === "o") return store.openForm(debtForm(store, person))
-      const debt = debts[i]
+      const rule = rules[i]
+      if (rule) {
+        if (ch === "e" || key.name === "return") return store.openForm(debtForm(store, person, undefined, rule))
+        if (ch === "x") return store.toast("settle the booked debts below · dd stops the repeat", "warn")
+        return
+      }
+      const debt = debts[i - rules.length]
       if (!debt) return
       if (ch === "e" || key.name === "return") return store.openForm(debtForm(store, person, debt))
       if (ch === "x") store.commit((d) => upsert(d, "debts", { ...debt, settled: !debt.settled }), debt.settled ? "reopened" : "settled ✓")
@@ -47,7 +60,7 @@ export function People({ active, width, height }: TabProps) {
   })
 
   const narrow = width < 70
-  const leftW = narrow ? width - 2 : 30
+  const leftW = narrow ? width - 2 : width < 96 ? 26 : 30
   const rightW = narrow ? width - 2 : Math.min(60, width - leftW - 4)
   const bodyH = Math.max(1, height - 2)
   const owedToMe = data.people.reduce((s, p) => s + Math.max(0, personBalance(data, p.id)), 0)
@@ -79,23 +92,36 @@ export function People({ active, width, height }: TabProps) {
     </box>
   )
 
-  const dStart = windowStart(debts.length, dIndex, bodyH)
+  const dStart = windowStart(rows, dIndex, bodyH)
   const right = (
     <box flexDirection="column" width={rightW}>
       <text fg={C.dim} height={1}>
         {person ? ` ${person.name}` : ""}
       </text>
       {!narrow ? <box height={1} /> : null}
-      {person && !debts.length ? <text fg={C.faint}> no debts · o to add one</text> : null}
-      {debts.slice(dStart, dStart + bodyH).map((x, n) => {
-        const i = dStart + n
+      {person && !rows ? <text fg={C.faint}> no debts · o to add one</text> : null}
+      {rules.slice(dStart, dStart + bodyH).map((r, n) => {
+        const on = active && pane === "debts" && dStart + n === dIndex
+        const tone = r.direction === "they_owe" ? C.income : C.expense
+        return (
+          <text key={r.id} height={1} bg={on ? C.sel : undefined} fg={C.dim}>
+            <span fg={on ? C.accent : C.bg}>{on ? "▌" : " "}</span>
+            <span fg={tone}>↻ </span>
+            {fit(`${r.note || (r.direction === "they_owe" ? "owes you" : "you owe")} · ${cadence(r.freq, r.interval)}`, rightW - 32)}
+            <span fg={C.faint}>{fit("→ " + dayLabel(r.nextDate), 13)}</span>
+            <span fg={tone}>{rfit(formatMoney(r.amount, r.currency), 14)}</span>
+          </text>
+        )
+      })}
+      {debts.slice(Math.max(0, dStart - rules.length), Math.max(0, dStart + bodyH - rules.length)).map((x, n) => {
+        const i = Math.max(0, dStart - rules.length) + n + rules.length
         const on = active && pane === "debts" && i === dIndex
         const tone = x.settled ? C.faint : x.direction === "they_owe" ? C.income : C.expense
         return (
           <text key={x.id} height={1} bg={on ? C.sel : undefined} fg={x.settled ? C.faint : C.text}>
             <span fg={on ? C.accent : C.bg}>{on ? "▌" : " "}</span>
             <span fg={tone}>{x.settled ? "✓ " : x.direction === "they_owe" ? "← " : "→ "}</span>
-            {fit(x.note || (x.direction === "they_owe" ? "owes you" : "you owe"), rightW - 32)}
+            {fit((x.note || (x.direction === "they_owe" ? "owes you" : "you owe")) + (x.recurringId ? " ↻" : ""), rightW - 32)}
             <span fg={C.faint}>{fit(dayLabel(x.date), 13)}</span>
             <span fg={tone}>{rfit(formatMoney(x.amount, x.currency), 14)}</span>
           </text>

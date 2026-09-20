@@ -42,6 +42,13 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 In forms: `⏎` next field then save, `tab`/`⇧tab` move, `^s` save now, `esc` cancel, typing filters lists and `↑↓` or
 `^n ^p` choose.
 
+## Repeating debts
+
+When adding a debt (`o` on the people tab), set **Repeat** to make it recur: "Ana owes me 2 € monthly". The debt's date
+is the first occurrence. Every occurrence that comes due is booked as an ordinary debt you can settle (`x`) on its own.
+The rule sits at the top of that person's debts, marked `↻`, and on the repeats tab, marked `⇄`: `e` edits it and
+`dd` stops it, keeping what was already booked.
+
 ## Correcting a balance
 
 When an account has drifted from reality, press `c` on it in the accounts tab and type what the balance really is. The
