@@ -1,0 +1,101 @@
+name: OpenTUI for Android
+
+# OpenTUI publishes no native library for Android, which bejgl needs to run in Termux.
+# This builds libopentui.so for aarch64 Android from OpenTUI's source, at exactly the
+# version in bun.lock, and publishes it as the release "opentui-android".
+#
+# The build recipe (Zig + NDK, a build.zig patch and a bionic compatibility shim) comes from
+# Leonisaurov/bravecode-termux. That repo carries no licence, so nothing is copied from it:
+# it is checked out at a pinned commit and run. Bump RECIPE_SHA deliberately, after reading the diff.
+#
+# Run it from the Actions tab, and again whenever @opentui/core is upgraded.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write # to publish the release
+
+env:
+  RECIPE_REPO: Leonisaurov/bravecode-termux
+  RECIPE_SHA: f907c910a48ede5350ab2a873101d09bd5482ce5
+  ZIG_VERSION: "0.16.0"
+  NDK_VERSION: r28b
+  ANDROID_API: "24"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the OpenTUI version from bun.lock
+        run: |
+          set -euo pipefail
+          version="$(grep -oE '"@opentui/core@[0-9]+\.[0-9]+\.[0-9]+"' bun.lock | head -n1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')"
+          [ -n "$version" ] || { echo "could not find @opentui/core in bun.lock" >&2; exit 1; }
+          echo "OPENTUI_VERSION=$version" >> "$GITHUB_ENV"
+          echo "OPENTUI_REF=v$version" >> "$GITHUB_ENV"
+          echo "Building OpenTUI $version"
+
+      - name: Check out the build recipe at the pinned commit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RECIPE_REPO }}
+          ref: ${{ env.RECIPE_SHA }}
+          path: recipe
+
+      - name: Install Zig
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+          "$RUNNER_TEMP/zig/zig" version
+
+      - name: Install the Android NDK
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o "$RUNNER_TEMP/ndk.zip" "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip"
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+          echo "ANDROID_NDK_HOME=$RUNNER_TEMP/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build libopentui.so
+        env:
+          OPENTUI_TARGET: aarch64-linux-android.24
+          OPENTUI_OPTIMIZE: ReleaseSafe
+        run: |
+          set -euo pipefail
+          export ZIG_BIN="$RUNNER_TEMP/zig/zig"
+          export WORK_DIR="$RUNNER_TEMP/opentui-build"
+          export OUT_LIB="$GITHUB_WORKSPACE/out/libopentui.so"
+          bash recipe/ci/build-opentui-android.sh
+
+      - name: Describe the result
+        run: |
+          set -euo pipefail
+          cd out
+          sha256sum libopentui.so | tee SHA256SUMS
+          echo "$OPENTUI_VERSION" > OPENTUI_VERSION
+          file libopentui.so
+          readelf -d libopentui.so | grep -E 'NEEDED|SONAME' || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libopentui-android-arm64
+          path: out/
+          if-no-files-found: error
+
+      - name: Publish as the release "opentui-android"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes="libopentui.so for aarch64 Android, built from OpenTUI v${OPENTUI_VERSION} by this workflow. Fetched by scripts/termux-setup.sh."
+          if gh release view opentui-android >/dev/null 2>&1; then
+            gh release upload opentui-android out/libopentui.so out/SHA256SUMS out/OPENTUI_VERSION --clobber
+            gh release edit opentui-android --notes "$notes"
+          else
+            gh release create opentui-android out/libopentui.so out/SHA256SUMS out/OPENTUI_VERSION --title "OpenTUI for Android" --notes "$notes"
+          fi

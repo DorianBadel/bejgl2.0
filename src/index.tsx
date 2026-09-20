@@ -3,7 +3,10 @@ import { createCliRenderer } from "@opentui/core"
 import { createRoot } from "@opentui/react"
 import { materialiseRecurring } from "./core/ledger"
 import { dataPath, load, save } from "./core/storage"
+import { nativeLibOverride, prepareNativeLib } from "./native"
 import { App } from "./ui/App"
+
+prepareNativeLib()
 
 let data
 try {
@@ -17,5 +20,12 @@ try {
 const due = materialiseRecurring(data)
 if (due.added) save(due.data)
 
-const renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 30 })
+const renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 30 }).catch((e) => {
+  const lib = nativeLibOverride()
+  // with a supplied library, a load failure nearly always means it was built for another OpenTUI version
+  console.error(`bejgl: could not start the renderer${lib ? ` with ${lib}` : ""}`)
+  console.error(e instanceof Error ? e.message : e)
+  if (lib) console.error("If symbols are missing, the library does not match the installed @opentui/core: rebuild it (see README, Devices).")
+  process.exit(1)
+})
 createRoot(renderer).render(<App initial={due.data} notice={due.added ? `${due.added} repeat${due.added > 1 ? "s" : ""} booked` : undefined} />)

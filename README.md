@@ -83,11 +83,19 @@ is kept as `.before-import`). `--out <file>` writes somewhere else. Bagels' cate
 
 **Windows, Linux** — install Bun, then the two commands above. Works in Windows Terminal and any modern Linux terminal.
 
-**Android (Termux)** — not yet tried on a device. Two things to know: Bun needs a build that runs on Android (official
-Android builds exist from Bun 1.4; before that, community ports such as `bun-termux`), and OpenTUI does not publish its
-native library for Android, so `libopentui` has to be built for `aarch64-linux-android` (the `bravecode-termux` project
-does this in CI and is a working reference). The layout already adapts to phone-sized terminals, and every key used is
-reachable from the Termux extra-keys row.
+**Android (Termux)** — OpenTUI publishes no native library for Android, so bejgl builds its own and loads it
+in place of the missing one:
+
+1. On GitHub, open the Actions tab and run **OpenTUI for Android**. It compiles `libopentui.so` for aarch64 Android from
+   OpenTUI's source, at the exact version in `bun.lock`, and publishes it as the release `opentui-android`.
+2. In Termux: `pkg install gh && gh auth login`, then `sh scripts/termux-setup.sh`. That downloads the library to
+   `~/.bejgl/libopentui.so`, checks its checksum and version, and installs dependencies with
+   `bun install --backend=copyfile` (Bun's default install is killed by Android's sandbox with "invalid system call").
+3. `bun start`.
+
+Re-run both steps after upgrading `@opentui/core`: the library must match it. `BEJGL_OPENTUI_LIB=/path/to/lib` loads a
+library from anywhere, on any platform. The build recipe is borrowed from `Leonisaurov/bravecode-termux`, pinned to a
+commit; the layout adapts to phone-sized terminals, and every key used is reachable from the Termux extra-keys row.
 
 ## Development
 
