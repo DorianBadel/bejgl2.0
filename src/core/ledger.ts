@@ -1,0 +1,206 @@
+// Pure functions over Data: every mutation returns a new Data, which keeps undo trivial.
+import { monthKey, nextOccurrence, fromISO, today } from "./dates"
+import { convert, toMain } from "./money"
+import type { Account, Category, Data, Debt, Person, Recurring, Transaction, TxDraft } from "./types"
+
+export const PALETTE = ["#e8a87c", "#85c7a1", "#7fb3d5", "#d98cb3", "#c9b458", "#a79ce0", "#e07a6e", "#6fc5c0", "#b8b8a0", "#d4a05a"]
+
+export function newId(): string {
+  return crypto.randomUUID().replace(/-/g, "").slice(0, 10)
+}
+
+export function emptyData(): Data {
+  return {
+    version: 1,
+    mainCurrency: "EUR",
+    rates: { NOK: 11.6, USD: 1.1, SEK: 11.2, DKK: 7.46, GBP: 0.86 },
+    accounts: [],
+    categories: [],
+    transactions: [],
+    recurring: [],
+    people: [],
+    debts: [],
+  }
+}
+
+export function seedData(): Data {
+  const d = emptyData()
+  d.accounts = [
+    { id: newId(), name: "Cash", currency: "EUR", initial: 0 },
+    { id: newId(), name: "Bank", currency: "EUR", initial: 0 },
+    { id: newId(), name: "Norge", currency: "NOK", initial: 0 },
+  ]
+  const exp = ["Groceries", "Eating out", "Transport", "Home", "Bills", "Fun", "Health", "Shopping", "Travel", "Other"]
+  const inc = ["Salary", "Gift", "Refund", "Other income"]
+  d.categories = [
+    ...exp.map((name, i): Category => ({ id: newId(), name, kind: "expense", color: PALETTE[i % PALETTE.length]! })),
+    ...inc.map((name, i): Category => ({ id: newId(), name, kind: "income", color: PALETTE[(i + 1) % PALETTE.length]! })),
+  ]
+  return d
+}
+
+// ── selectors ───────────────────────────────────────────────────────────────
+
+export const accountById = (d: Data, id?: string) => d.accounts.find((a) => a.id === id)
+export const categoryById = (d: Data, id?: string) => d.categories.find((c) => c.id === id)
+export const personById = (d: Data, id?: string) => d.people.find((p) => p.id === id)
+
+export function accountBalance(d: Data, accountId: string): number {
+  let bal = accountById(d, accountId)?.initial ?? 0
+  for (const t of d.transactions) {
+    if (t.accountId === accountId) bal += t.type === "income" ? t.amount : -t.amount
+    if (t.type === "transfer" && t.toAccountId === accountId) bal += t.toAmount ?? t.amount
+  }
+  return bal
+}
+
+/** Sum of all account balances in the main currency. */
+export function netWorth(d: Data): number {
+  return d.accounts.reduce((sum, a) => sum + toMain(d, accountBalance(d, a.id), a.currency), 0)
+}
+
+function txMain(d: Data, t: Transaction): number {
+  return toMain(d, t.amount, accountById(d, t.accountId)?.currency ?? d.mainCurrency)
+}
+
+export function monthTransactions(d: Data, month: string): Transaction[] {
+  return d.transactions
+    .filter((t) => monthKey(t.date) === month)
+    .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1))
+}
+
+export function monthTotals(d: Data, month: string): { income: number; expense: number } {
+  let income = 0
+  let expense = 0
+  for (const t of d.transactions) {
+    if (monthKey(t.date) !== month) continue
+    if (t.type === "income") income += txMain(d, t)
+    else if (t.type === "expense") expense += txMain(d, t)
+  }
+  return { income, expense }
+}
+
+/** Expense totals per category for a month, in main currency, largest first. */
+export function categorySpend(d: Data, month: string): { category: Category | undefined; total: number }[] {
+  const totals = new Map<string, number>()
+  for (const t of d.transactions) {
+    if (t.type !== "expense" || monthKey(t.date) !== month) continue
+    const k = t.categoryId ?? ""
+    totals.set(k, (totals.get(k) ?? 0) + txMain(d, t))
+  }
+  return [...totals.entries()].map(([id, total]) => ({ category: categoryById(d, id), total })).sort((a, b) => b.total - a.total)
+}
+
+/** Net per person in main currency: positive means they owe you. */
+export function personBalance(d: Data, personId: string): number {
+  return d.debts
+    .filter((x) => x.personId === personId && !x.settled)
+    .reduce((sum, x) => sum + (x.direction === "they_owe" ? 1 : -1) * toMain(d, x.amount, x.currency), 0)
+}
+
+/** Most recently used ids first, so pickers default to what you used last. */
+export function recentFirst<T extends { id: string }>(items: T[], d: Data, pick: (t: Transaction) => string | undefined): T[] {
+  const lastUse = new Map<string, number>()
+  for (const t of d.transactions) {
+    const id = pick(t)
+    if (id) lastUse.set(id, Math.max(lastUse.get(id) ?? 0, t.createdAt))
+  }
+  return [...items].sort((a, b) => (lastUse.get(b.id) ?? 0) - (lastUse.get(a.id) ?? 0))
+}
+
+// ── mutations ───────────────────────────────────────────────────────────────
+
+/** Fills in the received amount of a cross-currency transfer when not given. */
+function normaliseTx<T extends TxDraft>(d: Data, t: T): T {
+  if (t.type !== "transfer") return { ...t, toAccountId: undefined, toAmount: undefined }
+  const from = accountById(d, t.accountId)
+  const to = accountById(d, t.toAccountId)
+  if (!from || !to) throw new Error("transfer needs two accounts")
+  if (from.id === to.id) throw new Error("cannot transfer to the same account")
+  const toAmount = t.toAmount ?? convert(d, t.amount, from.currency, to.currency)
+  return { ...t, categoryId: undefined, toAmount }
+}
+
+export function addTransaction(d: Data, draft: TxDraft): Data {
+  const tx: Transaction = { ...normaliseTx(d, draft), id: newId(), createdAt: Date.now() }
+  return { ...d, transactions: [...d.transactions, tx] }
+}
+
+export function updateTransaction(d: Data, id: string, draft: TxDraft): Data {
+  return { ...d, transactions: d.transactions.map((t) => (t.id === id ? { ...t, ...normaliseTx(d, draft) } : t)) }
+}
+
+export function deleteTransaction(d: Data, id: string): Data {
+  return { ...d, transactions: d.transactions.filter((t) => t.id !== id) }
+}
+
+type Coll = "accounts" | "categories" | "recurring" | "people" | "debts"
+type Item<K extends Coll> = Data[K][number]
+
+export function upsert<K extends Coll>(d: Data, key: K, item: Omit<Item<K>, "id"> & { id?: string }): Data {
+  const list = d[key] as Item<K>[]
+  if (item.id && list.some((x) => x.id === item.id)) {
+    return { ...d, [key]: list.map((x) => (x.id === item.id ? { ...x, ...item } : x)) }
+  }
+  return { ...d, [key]: [...list, { ...item, id: newId() }] }
+}
+
+/** Why an item cannot be deleted, or null if it can. */
+export function deleteBlocker(d: Data, key: Coll, id: string): string | null {
+  if (key === "accounts") {
+    if (d.transactions.some((t) => t.accountId === id || t.toAccountId === id)) return "account has transactions"
+    if (d.recurring.some((r) => r.accountId === id || r.toAccountId === id)) return "account is used by a repeat"
+  }
+  if (key === "categories") {
+    if (d.transactions.some((t) => t.categoryId === id)) return "category has transactions"
+    if (d.recurring.some((r) => r.categoryId === id)) return "category is used by a repeat"
+  }
+  return null
+}
+
+export function remove(d: Data, key: Coll, id: string): Data {
+  const blocker = deleteBlocker(d, key, id)
+  if (blocker) throw new Error(blocker)
+  const next = { ...d, [key]: (d[key] as { id: string }[]).filter((x) => x.id !== id) } as Data
+  if (key === "people") next.debts = next.debts.filter((x) => x.personId !== id)
+  return next
+}
+
+export function setRate(d: Data, currency: string, rate: number): Data {
+  return { ...d, rates: { ...d.rates, [currency]: rate }, ratesUpdated: today() }
+}
+
+// ── recurring ───────────────────────────────────────────────────────────────
+
+/** Creates every occurrence due on or before `upTo`. Returns the new data and how many were added. */
+export function materialiseRecurring(d: Data, upTo: string = today()): { data: Data; added: number } {
+  let data = d
+  let added = 0
+  const recurring = d.recurring.map((r) => {
+    const anchor = fromISO(r.startDate).getDate()
+    let next = r.nextDate
+    // guard against runaway loops on corrupt data
+    for (let i = 0; next <= upTo && i < 1000; i++) {
+      try {
+        data = addTransaction(data, {
+          type: r.type,
+          date: next,
+          amount: r.amount,
+          accountId: r.accountId,
+          categoryId: r.categoryId,
+          toAccountId: r.toAccountId,
+          note: r.note,
+          recurringId: r.id,
+        })
+        added++
+      } catch {
+        // account vanished; skip the occurrence but keep advancing
+      }
+      next = nextOccurrence(next, r.freq, Math.max(1, r.interval), anchor)
+    }
+    return next === r.nextDate ? r : { ...r, nextDate: next }
+  })
+  return { data: { ...data, recurring }, added }
+}
+
+export type { Account, Category, Data, Debt, Person, Recurring, Transaction }

@@ -1,0 +1,25 @@
+{
+  "name": "bejgl",
+  "version": "0.1.0",
+  "description": "A minimal, keyboard-first terminal finance app with a spinning donut.",
+  "module": "src/index.tsx",
+  "type": "module",
+  "private": true,
+  "bin": { "bejgl": "src/index.tsx" },
+  "scripts": {
+    "start": "bun src/index.tsx",
+    "import-bagels": "bun scripts/import-bagels.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/react": "^19.3.0",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "@opentui/core": "^0.5.11",
+    "@opentui/react": "^0.5.11",
+    "react": "^19.3.0"
+  }
+}

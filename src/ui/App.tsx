@@ -1,0 +1,157 @@
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import type { Data } from "../core/types"
+import { Form, type FormSpec } from "./Form"
+import { transferForm, txForm } from "./forms"
+import { StoreContext, charOf, useStoreState, type Store } from "./store"
+import { Accounts } from "./tabs/Accounts"
+import { Categories } from "./tabs/Categories"
+import { Home } from "./tabs/Home"
+import { People } from "./tabs/People"
+import { Repeats } from "./tabs/Repeats"
+import { Transactions } from "./tabs/Transactions"
+import { C, fit } from "./theme"
+
+const TABS = [
+  { name: "home", view: Home, hints: "" },
+  { name: "log", view: Transactions, hints: "h/l month · / find · e edit · y again · dd del" },
+  { name: "accounts", view: Accounts, hints: "n new · e edit · dd del · r rate · R fetch rates" },
+  { name: "categories", view: Categories, hints: "n new · e edit · dd del" },
+  { name: "repeats", view: Repeats, hints: "n new · e edit · dd del" },
+  { name: "people", view: People, hints: "n person · o debt · l open · x settle · dd del" },
+]
+
+const HELP: [string, string][] = [
+  ["a  i  t", "add expense · income · transfer"],
+  ["1-6  tab", "switch tab"],
+  ["j k  gg G", "move · top · bottom"],
+  ["^d ^u", "half page down · up"],
+  ["n  e  dd", "new · edit · delete"],
+  ["u  ^r", "undo · redo"],
+  ["h l", "prev · next month (log)"],
+  ["/  y", "find · same again today (log)"],
+  ["o  x", "add debt · settle (people)"],
+  ["r  R", "set · fetch rates (accounts)"],
+  ["", ""],
+  ["in forms", ""],
+  ["⏎", "next field, then save"],
+  ["tab  ⇧tab", "move between fields"],
+  ["type", "filter lists · ↑↓ or ^n ^p choose"],
+  ["amount", "12.5 · 12,50 · 8+4.20"],
+  ["date", "14 · 14.9 · -2 · y · ↑↓ by day"],
+  ["^s  esc", "save now · cancel"],
+]
+
+export function App({ initial, persist = true, notice }: { initial: Data; persist?: boolean; notice?: string }) {
+  const renderer = useRenderer()
+  const { width, height } = useTerminalDimensions()
+  const state = useStoreState(initial, persist)
+  const [tab, setTab] = useState(0)
+  const [form, setForm] = useState<FormSpec | null>(null)
+  const [help, setHelp] = useState(false)
+  const [capture, setCapture] = useState(false)
+  const dateHint = useRef<string | undefined>(undefined)
+
+  const store: Store = useMemo(
+    () => ({ data: state.data, commit: state.commit, undo: state.undo, redo: state.redo, toast: state.toast, openForm: setForm, dateHint, setCapture, modal: !!form || help || capture }),
+    [state.data, state.commit, state.undo, state.redo, state.toast, form, help, capture],
+  )
+
+  useEffect(() => {
+    if (notice) state.toast(notice)
+  }, [])
+
+  useKeyboard((key) => {
+    if (key.ctrl && key.name === "c") return renderer.destroy()
+    if (help) return setHelp(false)
+    if (form || capture) return
+    const ch = charOf(key)
+    if (ch === "q") return renderer.destroy()
+    if (ch === "?") return setHelp(true)
+    if (ch === "a") return setForm(txForm(store, "expense"))
+    if (ch === "i") return setForm(txForm(store, "income"))
+    if (ch === "t") return state.data.accounts.length < 2 ? state.toast("a transfer needs two accounts", "warn") : setForm(transferForm(store))
+    if (ch === "u") return state.undo()
+    if (key.ctrl && key.name === "r") return state.redo()
+    if (ch >= "1" && ch <= String(TABS.length)) return setTab(Number(ch) - 1)
+    if (key.name === "tab") return setTab((tab + (key.shift ? TABS.length - 1 : 1)) % TABS.length)
+  })
+
+  const bodyH = height - 3
+  const compact = width < 66
+  return (
+    <StoreContext.Provider value={store}>
+      <box width={width} height={height} backgroundColor={C.bg} flexDirection="column">
+        <text height={1} fg={C.dim}>
+          <span fg={C.accent}>
+            <b> ◯ bejgl </b>
+          </span>
+          {TABS.map((t, i) => (
+            <span key={t.name} fg={i === tab ? C.text : C.faint} bg={i === tab ? C.sel : undefined}>
+              {compact && i !== tab ? ` ${i + 1} ` : ` ${i + 1} ${t.name} `}
+            </span>
+          ))}
+        </text>
+        <box height={1} />
+        <box height={bodyH} flexDirection="column" overflow="hidden">
+          {TABS.map((t, i) => {
+            // inactive tabs stay mounted (hidden) so selection and month survive tab switches
+            const View = t.view
+            return (
+              <box key={t.name} visible={i === tab} flexDirection="column">
+                <View active={i === tab} width={width} height={bodyH} />
+              </box>
+            )
+          })}
+        </box>
+        <Footer toast={state.toastState} hints={TABS[tab]!.hints} width={width} />
+        {form ? <Form spec={form} onClose={() => setForm(null)} /> : null}
+        {help ? <Help width={width} height={height} /> : null}
+      </box>
+    </StoreContext.Provider>
+  )
+}
+
+function Footer({ toast, hints, width }: { toast: { message: string; tone: "ok" | "warn"; id: number } | null; hints: string; width: number }) {
+  const [shown, setShown] = useState(0)
+  const [live, setLive] = useState(false)
+  // the message types itself in, lingers, then gives the line back to the hints
+  useEffect(() => {
+    if (!toast) return
+    setLive(true)
+    setShown(0)
+    const len = [...toast.message].length
+    const typing = setInterval(() => setShown((n) => (n >= len ? n : n + 2)), 16)
+    const done = setTimeout(() => setLive(false), 2600)
+    return () => (clearInterval(typing), clearTimeout(done))
+  }, [toast?.id])
+
+  if (live && toast)
+    return (
+      <text height={1} fg={toast.tone === "warn" ? C.warn : C.accent}>
+        {toast.tone === "warn" ? " ! " : " ◯ "}
+        {[...toast.message].slice(0, shown).join("")}
+      </text>
+    )
+  const base = "a expense · i income · t transfer · ? help · q quit"
+  return (
+    <text height={1} fg={C.faint}>
+      {" " + fit(hints && width > 60 ? `${hints}  ·  a/i/t add · ? help` : hints || base, width - 2)}
+    </text>
+  )
+}
+
+function Help({ width, height }: { width: number; height: number }) {
+  const w = Math.min(52, width - 2)
+  const h = Math.min(HELP.length + 2, height)
+  return (
+    <box position="absolute" left={Math.floor((width - w) / 2)} top={Math.max(0, Math.floor((height - h) / 2))} width={w} height={h} zIndex={20} border borderStyle="rounded" borderColor={C.accent} backgroundColor={C.panel} title=" keys " paddingLeft={1} flexDirection="column">
+      {HELP.slice(0, h - 2).map(([k, v], i) => (
+        <text key={i} height={1} fg={C.dim}>
+          <span fg={v ? C.accent : C.text}>{fit(k, 12)}</span>
+          {fit(v, w - 16)}
+        </text>
+      ))}
+    </box>
+  )
+}

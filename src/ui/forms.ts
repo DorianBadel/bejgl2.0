@@ -1,0 +1,205 @@
+import { PALETTE, accountBalance, accountById, addTransaction, materialiseRecurring, recentFirst, setRate, updateTransaction, upsert } from "../core/ledger"
+import { CURRENCIES, convert, formatMoney, minorToInput, parseAmount, symbol } from "../core/money"
+import type { Account, Category, Data, Debt, Freq, Person, Recurring, Transaction, TxType } from "../core/types"
+import type { FormSpec, Option } from "./Form"
+import type { Store } from "./store"
+import { C } from "./theme"
+
+const accountOptions = (d: Data, list: Account[] = d.accounts): Option[] =>
+  list.map((a) => ({ value: a.id, label: a.name, hint: formatMoney(accountBalance(d, a.id), a.currency) }))
+
+const categoryOptions = (list: Category[]): Option[] => list.map((c) => ({ value: c.id, label: c.name, color: c.color }))
+
+const currencyOf = (d: Data, id?: string) => accountById(d, id)?.currency ?? d.mainCurrency
+
+const TYPE_ACCENT: Record<TxType, string> = { expense: C.expense, income: C.income, transfer: C.transfer }
+
+/** Expense / income. Flow: amount ⏎ category ⏎ note ⏎ — account and date default to last used / today. */
+export function txForm(store: Store, type: "expense" | "income", existing?: Transaction, template?: Transaction): FormSpec {
+  const d = store.data
+  const from = existing ?? template
+  const accounts = recentFirst(d.accounts, d, (t) => (t.type === type ? t.accountId : undefined))
+  const categories = recentFirst(d.categories.filter((c) => c.kind === type), d, (t) => t.categoryId)
+  return {
+    title: `${existing ? "edit" : "new"} ${type}`,
+    accent: TYPE_ACCENT[type],
+    quick: 2,
+    fields: [
+      { key: "amount", label: "Amount", type: "amount", initial: from ? minorToInput(from.amount) : "", suffix: (v) => symbol(currencyOf(d, v.account)) },
+      { key: "category", label: "Category", type: "pick", options: categoryOptions(categories), initial: from?.categoryId },
+      { key: "note", label: "Note", type: "text", optional: true, initial: from?.note },
+      { key: "account", label: "Account", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId },
+      { key: "date", label: "Date", type: "date", initial: existing?.date ?? (template ? "" : (store.dateHint.current ?? "")) },
+    ],
+    onSubmit: (v) => {
+      const draft = { type, amount: parseAmount(v.amount!)!, categoryId: v.category, note: v.note!.trim(), accountId: v.account!, date: v.date!, recurringId: existing?.recurringId }
+      const label = `${type === "expense" ? "−" : "+"}${formatMoney(draft.amount, currencyOf(d, draft.accountId))}`
+      store.commit((x) => (existing ? updateTransaction(x, existing.id, draft) : addTransaction(x, draft)), `${label} ${existing ? "updated" : "saved"}`)
+    },
+  }
+}
+
+export function transferForm(store: Store, existing?: Transaction, template?: Transaction): FormSpec {
+  const d = store.data
+  const from = existing ?? template
+  const accounts = recentFirst(d.accounts, d, (t) => (t.type === "transfer" ? t.accountId : undefined))
+  const crossCurrency = (v: Record<string, string>) => currencyOf(d, v.from) !== currencyOf(d, v.to)
+  return {
+    title: `${existing ? "edit" : "new"} transfer`,
+    accent: TYPE_ACCENT.transfer,
+    quick: 3,
+    fields: [
+      { key: "amount", label: "Amount", type: "amount", initial: from ? minorToInput(from.amount) : "", suffix: (v) => symbol(currencyOf(d, v.from)) },
+      { key: "from", label: "From", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId },
+      { key: "to", label: "To", type: "pick", options: (v) => accountOptions(d, accounts.filter((a) => a.id !== v.from)), initial: from?.toAccountId },
+      {
+        key: "received", label: "Received", type: "amount", optional: true,
+        initial: existing?.toAmount && existing.toAmount !== existing.amount ? minorToInput(existing.toAmount) : "",
+        placeholder: "auto from rate",
+        hidden: (v) => !crossCurrency(v),
+        suffix: (v) => {
+          const sent = parseAmount(v.amount ?? "")
+          const auto = sent && !v.received ? `≈ ${formatMoney(convert(d, sent, currencyOf(d, v.from), currencyOf(d, v.to)), currencyOf(d, v.to))}` : symbol(currencyOf(d, v.to))
+          return auto
+        },
+      },
+      { key: "note", label: "Note", type: "text", optional: true, initial: from?.note },
+      { key: "date", label: "Date", type: "date", initial: existing?.date ?? (template ? "" : (store.dateHint.current ?? "")) },
+    ],
+    onSubmit: (v) => {
+      const draft = {
+        type: "transfer" as const, amount: parseAmount(v.amount!)!, accountId: v.from!, toAccountId: v.to!,
+        toAmount: v.received ? parseAmount(v.received)! : undefined, note: v.note!.trim(), date: v.date!, recurringId: existing?.recurringId,
+      }
+      store.commit((x) => (existing ? updateTransaction(x, existing.id, draft) : addTransaction(x, draft)), `transfer ${existing ? "updated" : "saved"}`)
+    },
+  }
+}
+
+export function editTxForm(store: Store, t: Transaction): FormSpec {
+  return t.type === "transfer" ? transferForm(store, t) : txForm(store, t.type, t)
+}
+
+/** Same transaction again, dated today. */
+export function duplicateTxForm(store: Store, t: Transaction): FormSpec {
+  return t.type === "transfer" ? transferForm(store, undefined, t) : txForm(store, t.type, undefined, t)
+}
+
+export function accountForm(store: Store, existing?: Account): FormSpec {
+  const used = existing && store.data.transactions.some((t) => t.accountId === existing.id || t.toAccountId === existing.id)
+  return {
+    title: existing ? "edit account" : "new account",
+    fields: [
+      { key: "name", label: "Name", type: "text", initial: existing?.name },
+      // changing currency under existing transactions would silently re-denominate them
+      { key: "currency", label: "Currency", type: "pick", options: (used ? [existing.currency] : CURRENCIES).map((c) => ({ value: c, label: c, hint: symbol(c) })), initial: existing?.currency ?? store.data.mainCurrency },
+      { key: "initial", label: "Opening", type: "text", optional: true, initial: existing?.initial ? minorToInput(existing.initial) : "", placeholder: "0.00", suffix: (v) => symbol(v.currency ?? "") },
+    ],
+    onSubmit: (v) => {
+      const raw = v.initial!.trim().replace(",", ".")
+      const initial = raw ? Math.round(Number(raw) * 100) : 0
+      if (!Number.isFinite(initial)) return "opening balance must be a number"
+      store.commit((x) => upsert(x, "accounts", { id: existing?.id, name: v.name!.trim(), currency: v.currency!, initial }), `account ${existing ? "updated" : "added"}`)
+    },
+  }
+}
+
+export function categoryForm(store: Store, existing?: Category, kind: Category["kind"] = "expense"): FormSpec {
+  const next = PALETTE[store.data.categories.length % PALETTE.length]
+  return {
+    title: existing ? "edit category" : "new category",
+    fields: [
+      { key: "name", label: "Name", type: "text", initial: existing?.name },
+      { key: "kind", label: "Kind", type: "pick", initial: existing?.kind ?? kind, options: [{ value: "expense", label: "Expense", color: C.expense }, { value: "income", label: "Income", color: C.income }] },
+      { key: "color", label: "Colour", type: "pick", initial: existing?.color ?? next, options: PALETTE.map((p) => ({ value: p, label: p, color: p })) },
+    ],
+    onSubmit: (v) => {
+      store.commit((x) => upsert(x, "categories", { id: existing?.id, name: v.name!.trim(), kind: v.kind as Category["kind"], color: v.color! }), `category ${existing ? "updated" : "added"}`)
+    },
+  }
+}
+
+export const FREQ_LABEL: Record<Freq, [string, string]> = { daily: ["day", "days"], weekly: ["week", "weeks"], monthly: ["month", "months"], yearly: ["year", "years"] }
+
+export function recurringForm(store: Store, existing?: Recurring): FormSpec {
+  const d = store.data
+  return {
+    title: existing ? "edit repeat" : "new repeat",
+    fields: [
+      { key: "type", label: "Type", type: "pick", initial: existing?.type ?? "expense", options: (["expense", "income", "transfer"] as TxType[]).map((t) => ({ value: t, label: t[0]!.toUpperCase() + t.slice(1), color: TYPE_ACCENT[t] })) },
+      { key: "amount", label: "Amount", type: "amount", initial: existing ? minorToInput(existing.amount) : "", suffix: (v) => symbol(currencyOf(d, v.account)) },
+      { key: "account", label: "Account", type: "pick", options: accountOptions(d), initial: existing?.accountId },
+      { key: "category", label: "Category", type: "pick", initial: existing?.categoryId, hidden: (v) => v.type === "transfer", options: (v) => categoryOptions(d.categories.filter((c) => c.kind === v.type)) },
+      { key: "to", label: "To", type: "pick", initial: existing?.toAccountId, hidden: (v) => v.type !== "transfer", options: (v) => accountOptions(d, d.accounts.filter((a) => a.id !== v.account)) },
+      { key: "note", label: "Note", type: "text", optional: true, initial: existing?.note },
+      { key: "freq", label: "Every", type: "pick", initial: existing?.freq ?? "monthly", options: (Object.keys(FREQ_LABEL) as Freq[]).map((f) => ({ value: f, label: FREQ_LABEL[f][0] })) },
+      { key: "interval", label: "Interval", type: "number", initial: String(existing?.interval ?? 1), suffix: (v) => `× ${v.freq ? FREQ_LABEL[v.freq as Freq][0] : ""}` },
+      { key: "start", label: "Starts", type: "date", initial: existing?.startDate ?? "" },
+    ],
+    onSubmit: (v) => {
+      const interval = Math.round(Number(v.interval))
+      if (interval < 1) return "interval must be at least 1"
+      const startChanged = existing?.startDate !== v.start
+      const item = {
+        id: existing?.id, type: v.type as TxType, amount: parseAmount(v.amount!)!, accountId: v.account!,
+        categoryId: v.category || undefined, toAccountId: v.to || undefined, note: v.note!.trim(),
+        freq: v.freq as Freq, interval, startDate: v.start!,
+        // never re-create occurrences that were already booked
+        nextDate: existing && (!startChanged || v.start! < existing.nextDate) ? existing.nextDate : v.start!,
+      }
+      let added = 0
+      const ok = store.commit((x) => {
+        const res = materialiseRecurring(upsert(x, "recurring", item))
+        added = res.added
+        return res.data
+      })
+      if (ok) store.toast(added ? `repeat saved · ${added} booked` : "repeat saved")
+    },
+  }
+}
+
+export function personForm(store: Store, existing?: Person): FormSpec {
+  return {
+    title: existing ? "rename person" : "new person",
+    fields: [{ key: "name", label: "Name", type: "text", initial: existing?.name }],
+    onSubmit: (v) => {
+      store.commit((x) => upsert(x, "people", { id: existing?.id, name: v.name!.trim() }), `person ${existing ? "renamed" : "added"}`)
+    },
+  }
+}
+
+export function debtForm(store: Store, person: Person, existing?: Debt): FormSpec {
+  return {
+    title: `${existing ? "edit" : "new"} debt · ${person.name}`,
+    quick: 2,
+    fields: [
+      { key: "direction", label: "Who owes", type: "pick", initial: existing?.direction ?? "they_owe", options: [{ value: "they_owe", label: `${person.name} owes me`, color: C.income }, { value: "i_owe", label: `I owe ${person.name}`, color: C.expense }] },
+      { key: "amount", label: "Amount", type: "amount", initial: existing ? minorToInput(existing.amount) : "", suffix: (v) => symbol(v.currency ?? "") },
+      { key: "note", label: "Note", type: "text", optional: true, initial: existing?.note },
+      { key: "currency", label: "Currency", type: "pick", initial: existing?.currency ?? store.data.mainCurrency, options: CURRENCIES.map((c) => ({ value: c, label: c, hint: symbol(c) })) },
+      { key: "date", label: "Date", type: "date", initial: existing?.date ?? "" },
+    ],
+    onSubmit: (v) => {
+      store.commit(
+        (x) => upsert(x, "debts", { id: existing?.id, personId: person.id, direction: v.direction as Debt["direction"], amount: parseAmount(v.amount!)!, currency: v.currency!, note: v.note!.trim(), date: v.date!, settled: existing?.settled ?? false }),
+        `debt ${existing ? "updated" : "saved"}`,
+      )
+    },
+  }
+}
+
+export function rateForm(store: Store): FormSpec {
+  const d = store.data
+  const others = CURRENCIES.filter((c) => c !== d.mainCurrency)
+  return {
+    title: "exchange rate",
+    fields: [
+      { key: "currency", label: `1 ${d.mainCurrency} in`, type: "pick", options: others.map((c) => ({ value: c, label: c, hint: String(d.rates[c] ?? "—") })), initial: "NOK" },
+      { key: "rate", label: "Rate", type: "number", placeholder: "e.g. 11.6", suffix: (v) => `${v.currency} per ${d.mainCurrency}` },
+    ],
+    onSubmit: (v) => {
+      store.commit((x) => setRate(x, v.currency!, Number(v.rate!.replace(",", "."))), `1 ${d.mainCurrency} = ${v.rate} ${v.currency}`)
+    },
+  }
+}
+

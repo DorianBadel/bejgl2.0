@@ -1,0 +1,264 @@
+import { useKeyboard, useTerminalDimensions } from "@opentui/react"
+import type { KeyEvent } from "@opentui/core"
+import { useReducer, useRef } from "react"
+import { dayLabel, addDays, parseDate, today } from "../core/dates"
+import { parseAmount } from "../core/money"
+import { charOf } from "./store"
+import { C, fit, windowStart } from "./theme"
+
+export interface Option {
+  value: string
+  label: string
+  color?: string
+  hint?: string
+}
+
+export type Values = Record<string, string>
+
+export interface Field {
+  key: string
+  label: string
+  type: "text" | "amount" | "number" | "date" | "pick"
+  initial?: string
+  optional?: boolean
+  placeholder?: string
+  /** pick only; may depend on the fields above it */
+  options?: Option[] | ((v: Values) => Option[])
+  /** shown dimmed after the input, e.g. the currency */
+  suffix?: (v: Values) => string
+  hidden?: (v: Values) => boolean
+}
+
+export interface FormSpec {
+  title: string
+  accent?: string
+  fields: Field[]
+  /** Enter advances through the first `quick` fields and saves from any later one. Defaults to all but the last. */
+  quick?: number
+  /** Return a string to reject with that message. */
+  onSubmit: (v: Values) => string | void
+}
+
+interface PickState {
+  query: string
+  hi: number
+}
+
+function matches(label: string, query: string): boolean {
+  // subsequence match, so "gro" and "grc" both find Groceries
+  const l = label.toLowerCase()
+  let i = 0
+  for (const ch of query.toLowerCase()) {
+    i = l.indexOf(ch, i)
+    if (i < 0) return false
+    i++
+  }
+  return true
+}
+
+function rank(options: Option[], query: string): Option[] {
+  if (!query) return options
+  const q = query.toLowerCase()
+  const hit = options.filter((o) => matches(o.label, q))
+  const score = (o: Option) => (o.label.toLowerCase().startsWith(q) ? 0 : o.label.toLowerCase().includes(q) ? 1 : 2)
+  return hit.sort((a, b) => score(a) - score(b))
+}
+
+function validate(f: Field, value: string): string | null {
+  if (f.type === "pick") return value ? null : `pick a ${f.label.toLowerCase()}`
+  if (!value.trim()) return f.optional || f.type === "date" ? null : `${f.label.toLowerCase()} is required`
+  if (f.type === "amount") return parseAmount(value) === null ? "enter an amount like 12.50" : null
+  if (f.type === "number") return Number(value.replace(",", ".")) > 0 ? null : "enter a number above 0"
+  if (f.type === "date") return parseDate(value) ? null : "try 14, 14.9, -2, y or 2026-09-14"
+  return null
+}
+
+const MAX_OPTIONS = 6
+
+export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void }) {
+  const { width, height } = useTerminalDimensions()
+  const accent = spec.accent ?? C.accent
+  // Form state lives in a ref and is resolved at event time, so a burst of keys
+  // (fast typing, paste, a laggy phone) never acts on a stale render.
+  const st = useRef<{ texts: Values; picks: Record<string, PickState>; focus: number; error: string | null }>(null!)
+  st.current ??= {
+    texts: Object.fromEntries(spec.fields.map((f) => [f.key, f.initial ?? ""])),
+    // hi -1 = untouched: resolves to the initial option once the options are known
+    picks: Object.fromEntries(spec.fields.filter((f) => f.type === "pick").map((f) => [f.key, { query: "", hi: -1 }])),
+    focus: 0,
+    error: null,
+  }
+  const [, redraw] = useReducer((n: number) => n + 1, 0)
+
+  // values resolve top to bottom, since options and visibility may depend on earlier fields
+  const resolve = () => {
+    const s = st.current
+    const values: Values = {}
+    const shown: { field: Field; options: Option[] }[] = []
+    for (const f of spec.fields) {
+      if (f.hidden?.(values)) {
+        values[f.key] = ""
+        continue
+      }
+      let options: Option[] = []
+      if (f.type === "pick") {
+        const all = typeof f.options === "function" ? f.options(values) : (f.options ?? [])
+        const p = s.picks[f.key]!
+        options = rank(all, p.query)
+        if (p.hi < 0) p.hi = Math.max(0, options.findIndex((o) => o.value === f.initial))
+        values[f.key] = options[Math.min(p.hi, options.length - 1)]?.value ?? ""
+      } else values[f.key] = s.texts[f.key] ?? ""
+      shown.push({ field: f, options })
+    }
+    const at = Math.min(s.focus, shown.length - 1)
+    return { values, shown, at, current: shown[at]!, quick: spec.quick ?? shown.length - 1 }
+  }
+
+  const submit = () => {
+    const s = st.current
+    const { values, shown } = resolve()
+    for (let i = 0; i < shown.length; i++) {
+      const problem = validate(shown[i]!.field, values[shown[i]!.field.key]!)
+      if (problem) {
+        s.focus = i
+        s.error = problem
+        return
+      }
+    }
+    const out = { ...values }
+    for (const { field } of shown) if (field.type === "date") out[field.key] = parseDate(out[field.key]!)!
+    const rejected = spec.onSubmit(out)
+    if (rejected) s.error = rejected
+    else onClose()
+  }
+
+  const onKey = (key: KeyEvent) => {
+    const s = st.current
+    const { values, shown, at, current, quick } = resolve()
+    const f = current.field
+    s.error = null
+    if (key.name === "escape") return onClose()
+    if (key.ctrl && key.name === "s") return submit()
+    if (key.name === "return") {
+      if (at >= quick || at === shown.length - 1) return submit()
+      const problem = validate(f, values[f.key]!)
+      if (problem) s.error = problem
+      else s.focus = at + 1
+      return
+    }
+    if (key.name === "tab") return void (s.focus = (at + (key.shift ? shown.length - 1 : 1)) % shown.length)
+
+    const up = key.name === "up" || (key.ctrl && (key.name === "p" || key.name === "k"))
+    const down = key.name === "down" || (key.ctrl && (key.name === "n" || key.name === "j"))
+    const ch = charOf(key)
+    if (f.type === "pick") {
+      const p = s.picks[f.key]!
+      const n = current.options.length
+      if (up || down) p.hi = n ? (Math.min(p.hi, n - 1) + (down ? 1 : n - 1)) % n : 0
+      else if (key.name === "backspace") Object.assign(p, { query: p.query.slice(0, -1), hi: 0 })
+      else if (key.ctrl && key.name === "u") Object.assign(p, { query: "", hi: 0 })
+      else if (ch) Object.assign(p, { query: p.query + ch, hi: 0 })
+      return
+    }
+    const text = s.texts[f.key] ?? ""
+    if (f.type === "date" && (up || down)) s.texts[f.key] = addDays(parseDate(text) ?? today(), up ? 1 : -1)
+    else if (key.name === "backspace") s.texts[f.key] = [...text].slice(0, -1).join("")
+    else if (key.ctrl && key.name === "u") s.texts[f.key] = ""
+    else if (key.ctrl && key.name === "w") s.texts[f.key] = text.replace(/\S*\s*$/, "")
+    else if (ch) s.texts[f.key] = text + ch
+  }
+  useKeyboard((key) => {
+    onKey(key)
+    redraw()
+  })
+
+  const { values, shown, at, current, quick } = resolve()
+  const { picks, error } = st.current
+
+  const w = Math.min(54, width - 2)
+  const labelW = Math.max(...shown.map((s) => s.field.label.length)) + 2
+  const inner = w - 4 - labelW
+  const listRows = current.field.type === "pick" ? Math.min(MAX_OPTIONS, Math.max(1, current.options.length)) : 0
+  const h = shown.length + listRows + 5
+  const hint = at >= quick || at === shown.length - 1 ? "⏎ save" : "⏎ next"
+
+  return (
+    <box
+      position="absolute"
+      left={Math.max(0, Math.floor((width - w) / 2))}
+      top={Math.max(0, Math.floor((height - h) / 3))}
+      width={w}
+      height={h}
+      zIndex={10}
+      border
+      borderStyle="rounded"
+      borderColor={accent}
+      backgroundColor={C.panel}
+      title={` ${spec.title} `}
+      titleAlignment="left"
+      paddingLeft={1}
+      paddingRight={1}
+      flexDirection="column"
+    >
+      {shown.map(({ field: f, options }, i) => {
+        const focused = i === at
+        const value = values[f.key]!
+        let body: string
+        let color = C.text
+        if (f.type === "pick") {
+          const p = picks[f.key]!
+          const chosen = options[Math.min(p.hi, options.length - 1)]
+          if (focused && p.query) body = p.query
+          else {
+            body = chosen?.label ?? "—"
+            color = chosen?.color ?? C.text
+          }
+        } else body = value
+        const placeholder = !body && !focused ? (f.placeholder ?? "") : ""
+        const suffix = f.type === "date" ? (parseDate(value) ? dayLabel(parseDate(value)!) : "?") : (f.suffix?.(values) ?? "")
+        const room = inner - (suffix ? suffix.length + 1 : 0) - 1
+        const visible = [...body].slice(-Math.max(1, room)).join("")
+        return (
+          <box key={f.key} flexDirection="column">
+            <box flexDirection="row" height={1} backgroundColor={focused ? C.sel : C.panel}>
+              <text fg={focused ? accent : C.dim}>{fit((focused ? "▌" : " ") + f.label, labelW + 1)}</text>
+              <text fg={color}>
+                {visible}
+                {focused ? <span fg={accent}>▏</span> : null}
+                <span fg={C.faint}>{placeholder}</span>
+                {suffix ? <span fg={C.dim}> {suffix}</span> : null}
+              </text>
+            </box>
+            {focused && f.type === "pick" ? <PickList options={options} hi={picks[f.key]!.hi} indent={labelW + 1} width={inner} accent={accent} /> : null}
+          </box>
+        )
+      })}
+      <box height={1} />
+      <text fg={error ? C.expense : C.faint} height={1}>
+        {error ? `  ${error}` : fit(`  ${hint} · tab move · ^s save · esc cancel`, w - 4)}
+      </text>
+    </box>
+  )
+}
+
+function PickList({ options, hi, indent, width, accent }: { options: Option[]; hi: number; indent: number; width: number; accent: string }) {
+  if (!options.length) return <text fg={C.faint}>{" ".repeat(indent)}no match</text>
+  const sel = Math.min(hi, options.length - 1)
+  const start = windowStart(options.length, sel, MAX_OPTIONS)
+  return (
+    <box flexDirection="column">
+      {options.slice(start, start + MAX_OPTIONS).map((o, i) => {
+        const on = start + i === sel
+        return (
+          <text key={o.value} fg={on ? C.text : C.dim} height={1}>
+            {" ".repeat(indent - 2)}
+            <span fg={on ? accent : C.faint}>{on ? "› " : "  "}</span>
+            <span fg={o.color ?? (on ? C.text : C.dim)}>● </span>
+            {fit(o.label, Math.max(4, width - 4 - (o.hint?.length ?? 0)))}
+            {o.hint ? <span fg={C.faint}>{o.hint}</span> : null}
+          </text>
+        )
+      })}
+    </box>
+  )
+}

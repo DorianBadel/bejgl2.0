@@ -1,0 +1,151 @@
+import { testRender } from "@opentui/react/test-utils"
+import { expect, test } from "bun:test"
+import { act } from "react"
+import { today } from "../core/dates"
+import { addTransaction, seedData } from "../core/ledger"
+import type { Data } from "../core/types"
+import { App } from "./App"
+
+const SHOW = !!process.env.BEJGL_SHOW_FRAMES
+
+async function boot(width = 100, height = 30, initial: Data = seedData()) {
+  const t = await testRender(<App initial={initial} persist={false} />, { width, height })
+  const frame = async (label: string) => {
+    await t.flush()
+    await t.renderOnce()
+    const f = t.captureCharFrame()
+    if (SHOW) console.log(`\n── ${label} ${"─".repeat(60)}\n${f}`)
+    return f
+  }
+  // every key goes through act() so React has re-rendered before the next one lands
+  const step = (fn: () => unknown) => act(async () => void (await fn(), await Bun.sleep(5)))
+  const keys = {
+    pressKey: (k: string, mods?: { ctrl?: boolean; shift?: boolean }) => step(() => t.mockInput.pressKey(k, mods)),
+    typeText: (text: string) => step(() => t.mockInput.typeText(text)),
+    pressEnter: () => step(() => t.mockInput.pressEnter()),
+    // a lone ESC is held briefly by the parser, since ESC also starts arrow-key sequences
+    pressEscape: () => step(async () => (t.mockInput.pressEscape(), await Bun.sleep(150))),
+  }
+  return { ...t, keys, frame }
+}
+
+test("quick expense: a, amount, enter, filter category, enter, enter", async () => {
+  const { keys, frame, renderer } = await boot()
+  expect(await frame("home")).toContain("net worth")
+
+  await keys.pressKey("a")
+  expect(await frame("form")).toContain("new expense")
+  await keys.typeText("12,5")
+  await keys.pressEnter()
+  await frame("category focused")
+  await keys.typeText("tra")
+  expect(await frame("filtered")).toContain("Transport")
+  await keys.pressEnter()
+  await keys.typeText("bus")
+  await keys.pressEnter()
+
+  const home = await frame("saved")
+  expect(home).not.toContain("new expense")
+  expect(home).toContain("12.50")
+
+  await keys.pressKey("2")
+  const log = await frame("log")
+  expect(log).toContain("Transport")
+  expect(log).toContain("bus")
+  expect(log).toContain("−12.50 €")
+
+  // dd deletes, u brings it back
+  await keys.pressKey("d")
+  await keys.pressKey("d")
+  expect(await frame("deleted")).not.toContain("bus")
+  await keys.pressKey("u")
+  expect(await frame("undone")).toContain("bus")
+  renderer.destroy()
+})
+
+test("invalid amount keeps the form open with a hint", async () => {
+  const { keys, frame, renderer } = await boot()
+  await keys.pressKey("a")
+  await keys.typeText("abc")
+  await keys.pressEnter()
+  expect(await frame("error")).toContain("enter an amount")
+  await keys.pressEscape()
+  expect(await frame("closed")).not.toContain("new expense")
+  renderer.destroy()
+})
+
+test("cross-currency transfer converts at the stored rate", async () => {
+  const { keys, frame, renderer } = await boot()
+  await keys.pressKey("t")
+  await keys.typeText("100")
+  await keys.pressEnter()
+  await keys.typeText("bank")
+  await keys.pressEnter()
+  await keys.typeText("norge")
+  expect(await frame("transfer")).toContain("Received")
+  await keys.pressKey("s", { ctrl: true })
+  await keys.pressKey("3")
+  const accounts = await frame("accounts")
+  expect(accounts).toContain("-100.00 €")
+  expect(accounts).toContain("1 160.00 kr")
+  renderer.destroy()
+})
+
+test("people: add a person and a debt, settle it", async () => {
+  const { keys, frame, renderer } = await boot()
+  await keys.pressKey("6")
+  await keys.pressKey("n")
+  await keys.typeText("Ana")
+  await keys.pressEnter()
+  await keys.pressKey("o")
+  await frame("debt form")
+  await keys.pressEnter()
+  await keys.typeText("30")
+  await keys.pressEnter()
+  await keys.pressEnter()
+  const owed = await frame("debt saved")
+  expect(owed).toContain("Ana")
+  expect(owed).toContain("30.00 €")
+  await keys.pressKey("l")
+  await keys.pressKey("x")
+  expect(await frame("settled")).toContain("even")
+  renderer.destroy()
+})
+
+test("fits a phone-sized terminal", async () => {
+  const { keys, frame, renderer } = await boot(44, 36)
+  expect(await frame("phone home")).toContain("net worth")
+  await keys.pressKey("a")
+  expect(await frame("phone form")).toContain("Amount")
+  renderer.destroy()
+})
+
+test("a new expense takes the date of the row under the cursor in the log", async () => {
+  const first = today().slice(0, 8) + "01"
+  let d = seedData()
+  const accountId = d.accounts[0]!.id
+  d = addTransaction(d, { type: "expense", date: first, amount: 500, accountId, note: "older" })
+  d = addTransaction(d, { type: "expense", date: today(), amount: 700, accountId, note: "newer" })
+  const { keys, frame, renderer } = await boot(100, 30, d)
+
+  // from home there is no cursor, so the date stays empty (= today)
+  await keys.pressKey("a")
+  expect(await frame("from home")).not.toContain(first)
+  await keys.pressEscape()
+
+  await keys.pressKey("2")
+  await keys.pressKey("G")
+  await keys.pressKey("a")
+  expect(await frame("from log")).toContain(first)
+  await keys.typeText("3")
+  await keys.pressKey("s", { ctrl: true })
+  expect((await frame("saved")).match(/−3.00 €/g)).toHaveLength(1)
+
+  // y means "same again today", so it ignores the cursor date
+  await keys.pressKey("G")
+  await keys.pressKey("y")
+  const again = await frame("again")
+  expect(again).toContain("new expense")
+  if (first !== today()) expect(again).not.toContain(first + " ")
+  renderer.destroy()
+})
