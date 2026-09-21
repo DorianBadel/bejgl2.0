@@ -96,3 +96,20 @@ test("a fresh install counts as pristine; one with any entry does not", () => {
   expect(isPristine(seedData())).toBe(true)
   expect(isPristine(base())).toBe(false)
 })
+
+test("every field of the data file syncs: nothing is left device-local by accident", () => {
+  const b = base()
+  // walks the real shape, so a field added to Data later is covered without touching this test
+  for (const key of Object.keys(emptyData()) as (keyof Data)[]) {
+    if (key === "version") continue // the file format, not user data
+    const there = structuredClone(b) as unknown as Record<string, unknown>
+    const value = there[key]
+    if (Array.isArray(value)) value.push({ id: `new-${key}` })
+    else if (value && typeof value === "object") (value as Record<string, number>).XXX = 42
+    else there[key] = `changed-${key}`
+    const merged = merge3(b, there as unknown as Data, b).data as unknown as Record<string, unknown>
+    expect([key, merged[key]]).toEqual([key, there[key]])
+  }
+  // ratesUpdated is absent from emptyData, so check it by name
+  expect(merge3(b, { ...b, ratesUpdated: "2026-09-21" }, b).data.ratesUpdated).toBe("2026-09-21")
+})

@@ -4,12 +4,71 @@ A minimal, keyboard-first finance app for the terminal, built on [OpenTUI](https
 currencies, expenses, incomes, transfers, categories, repeating transactions and debts between people, with a spinning
 donut to keep you company.
 
+## Setup
+
+You need [Bun](https://bun.sh) 1.3 or newer and git. Then it is the same three steps everywhere, with one extra on Android.
+
+### Windows
+
 ```
+powershell -c "irm bun.sh/install.ps1 | iex"      # Bun (or: npm install -g bun)
+git clone git@github.com:DorianBadel/bejgl2.0.git
+cd bejgl2.0
 bun install
 bun start
 ```
 
-Needs [Bun](https://bun.sh) 1.3 or newer.
+Use Windows Terminal; the old console host does not draw it properly.
+
+### Linux
+
+```
+curl -fsSL https://bun.sh/install | bash          # Bun
+git clone git@github.com:DorianBadel/bejgl2.0.git
+cd bejgl2.0
+bun install
+bun start
+```
+
+### Android (Termux)
+
+Needs Bun 1.4 or newer, the first with an Android build. OpenTUI ships no native library for Android, so this repo
+builds one; that is the extra step.
+
+1. Once, on GitHub: **Actions → OpenTUI for Android → Run workflow**. It publishes the library as the release
+   `opentui-android`. Run it again whenever `@opentui/core` is upgraded.
+2. In Termux:
+
+```
+pkg install git gh
+gh auth login                                     # choose HTTPS
+gh auth setup-git
+gh repo clone DorianBadel/bejgl2.0
+cd bejgl2.0
+sh scripts/termux-setup.sh                        # fetches the library, installs dependencies
+bun start
+```
+
+Do not run plain `bun install` in Termux: Android kills it ("invalid system call"). The script uses
+`bun install --backend=copyfile`, which works.
+
+### Same data on every device (optional)
+
+Each device keeps its own data until you turn sync on. Create an empty private repository once (github.com → New →
+`bejgl-data`, private, no README), then:
+
+```
+bun start sync git@github.com:DorianBadel/bejgl-data.git        # FIRST on the device that has your data
+bun start sync https://github.com/DorianBadel/bejgl-data.git    # then on the others (HTTPS form in Termux)
+```
+
+Order matters: the device holding your data goes first, and the rest take it over from there. After that there is
+nothing to do; see *Sync between devices* for how it behaves.
+
+### Updating
+
+`git pull`, then `bun install` (in Termux: `sh scripts/termux-setup.sh`). Update all devices together when sync is on,
+so that an older version never writes a file a newer one has added fields to.
 
 ## Logging an expense
 
@@ -63,12 +122,7 @@ the pane you ask for is off screen. A terminal only one pane wide, such as a pho
 
 ## Data
 
-Everything lives in one JSON file, `~/.bejgl/data.json`. Set `BEJGL_DATA` to keep it elsewhere, for example in a folder
-that Syncthing shares between your devices:
-
-```
-export BEJGL_DATA=~/Sync/bejgl.json
-```
+Everything lives in one JSON file, `~/.bejgl/data.json`. Set `BEJGL_DATA` to keep it elsewhere.
 
 Amounts are stored as integer minor units. Writes are atomic (write, then rename), and each launch leaves a `.bak` copy
 of the last file that loaded cleanly. To share it between devices, see *Sync between devices* below.
@@ -77,18 +131,13 @@ All totals are shown in EUR. Rates are stored as units per 1 EUR and only change
 
 ## Sync between devices
 
-Data is per device until you turn sync on. Sync goes through a private git repository that holds nothing but
-`data.json`; bejgl drives `git` itself, using whatever access git already has on the device.
+Turning it on is covered under *Setup*. Sync goes through a private git repository that holds nothing but `data.json`;
+bejgl drives `git` itself, using whatever access git already has on the device. Everything in the data file syncs:
+accounts, categories, transactions, repeats, people, debts, repeating debts and exchange rates. What stays on the
+device is the sync address itself, undo history, and where you were in the app.
 
-```
-gh repo create bejgl-data --private          # once, anywhere
-bun start sync git@github.com:you/bejgl-data.git     # on the device that has your data, first
-bun start sync https://github.com/you/bejgl-data.git # then on each other device
-```
-
-Use the SSH form where you have SSH keys, and the HTTPS form where you logged in with `gh auth login` (as in Termux;
-run `gh auth setup-git` once so git can use that login). A device with no entries of its own takes the synced data as
-is; one that already has entries is merged in. Either way the previous file is kept as `data.json.before-sync`.
+A device with no entries of its own takes the synced data as is; one that already has entries is merged in. Either way
+the previous file is kept as `data.json.before-sync`.
 
 After that it is automatic: bejgl syncs in the background at start, a few seconds after each change, and on quit. `S`
 syncs now, and the top right corner shows the state (`✓ synced`, `⇅` changes waiting, `⇅ offline`). Offline is fine:
@@ -99,7 +148,7 @@ desktop while apart all survive, as do edits and deletions. Only the same record
 a clash; the device you are on wins and tells you. Undo history is cleared when changes arrive from another device.
 `bun start sync off` stops syncing on a device and leaves its data alone.
 
-### Coming from Bagels
+## Coming from Bagels
 
 ```
 bun run import-bagels path/to/db.db
@@ -110,23 +159,13 @@ against the original before writing, and refuses to overwrite existing data unle
 is kept as `.before-import`). `--out <file>` writes somewhere else. Bagels' category tree is flattened, its hidden
 "Outside source" account is dropped, and people, splits and templates are not imported.
 
-## Devices
+## Android notes
 
-**Windows, Linux** — install Bun, then the two commands above. Works in Windows Terminal and any modern Linux terminal.
-
-**Android (Termux)** — OpenTUI publishes no native library for Android, so bejgl builds its own and loads it
-in place of the missing one:
-
-1. On GitHub, open the Actions tab and run **OpenTUI for Android**. It compiles `libopentui.so` for aarch64 Android from
-   OpenTUI's source, at the exact version in `bun.lock`, and publishes it as the release `opentui-android`.
-2. In Termux: `pkg install gh && gh auth login`, then `sh scripts/termux-setup.sh`. That downloads the library to
-   `~/.bejgl/libopentui.so`, checks its checksum and version, and installs dependencies with
-   `bun install --backend=copyfile` (Bun's default install is killed by Android's sandbox with "invalid system call").
-3. `bun start`.
-
-Re-run both steps after upgrading `@opentui/core`: the library must match it. `BEJGL_OPENTUI_LIB=/path/to/lib` loads a
-library from anywhere, on any platform. The build recipe is borrowed from `Leonisaurov/bravecode-termux`, pinned to a
-commit; the layout adapts to phone-sized terminals, and every key used is reachable from the Termux extra-keys row.
+The library is compiled from OpenTUI's source at the exact version in `bun.lock`, with a build recipe borrowed from
+`Leonisaurov/bravecode-termux` (pinned to a commit), and installed to `~/.bejgl/libopentui.so`. It must match the
+installed `@opentui/core`; if bejgl reports missing symbols, re-run the workflow and `scripts/termux-setup.sh`.
+`BEJGL_OPENTUI_LIB=/path/to/lib` loads a library from anywhere, on any platform. The layout adapts to phone-sized
+terminals, and every key used is reachable from the Termux extra-keys row; `h` is quicker than `esc` for going back.
 
 ## Development
 

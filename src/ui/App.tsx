@@ -21,7 +21,7 @@ const TABS = [
   { name: "accounts", view: Accounts, minW: 52, hints: "n new · e edit · c correct balance · r rate · R fetch" },
   { name: "categories", view: Categories, minW: 36, hints: "n new · e edit · dd del" },
   { name: "repeats", view: Repeats, minW: 60, hints: "n new · e edit · dd del" },
-  { name: "people", view: People, minW: 44, hints: "n person · o debt · l open · x settle · dd del" },
+  { name: "people", view: People, minW: 44, hints: "n person · o debt · l open · h back · x settle · dd del" },
 ]
 const MIN_WIDTHS = TABS.map((t) => t.minW)
 
