@@ -81,6 +81,18 @@ export function monthTotals(d: Data, month: string): { income: number; expense: 
   return { income, expense }
 }
 
+export function allTotals(d: Transaction[]): { income: number; expense: number } {
+  // TODO: Add currency conversion
+  let income = 0
+  let expense = 0
+  for (const t of d) {
+    if (t.adjustment) continue
+    if (t.type === "income") income += t.amount;
+    else if (t.type === "expense") expense += t.amount;
+  }
+  return { income, expense }
+}
+
 /** Expense totals per category for a month, in main currency, largest first. */
 export function categorySpend(d: Data, month: string): { category: Category | undefined; total: number }[] {
   const totals = new Map<string, number>()

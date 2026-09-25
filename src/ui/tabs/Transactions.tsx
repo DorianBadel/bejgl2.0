@@ -1,7 +1,7 @@
 import { useKeyboard } from "@opentui/react"
-import { useEffect, useState } from "react"
+import { useEffect, useState, useMemo } from "react"
 import { dayLabel, monthKey, monthLabel, shiftMonth, today } from "../../core/dates"
-import { accountById, categoryById, deleteTransaction, monthTotals, monthTransactions } from "../../core/ledger"
+import { accountById, categoryById, deleteTransaction, monthTotals, allTotals, monthTransactions } from "../../core/ledger"
 import { formatMinor, formatMoney } from "../../core/money"
 import type { Transaction } from "../../core/types"
 import { duplicateTxForm, editTxForm } from "../forms"
@@ -98,10 +98,18 @@ export function Transactions({ active, width, height }: TabProps) {
     rows.push({ tx, index: i })
   })
 
-  const totals = monthTotals(data, month)
   const w = Math.min(width - 2, 96)
   const bodyH = Math.max(1, height - 3)
   const start = windowStart(rows.length, selectedRow, bodyH)
+
+  const totals = useMemo(() => {
+    if (query.length > 0) {
+      let txRows =
+        rows.slice(start, start + bodyH).filter((r) => "tx" in r)
+      return allTotals(txRows.map((tr) => tr.tx));
+    }
+    return monthTotals(data, month)
+  }, [query])
 
   return (
     <box flexDirection="column" paddingLeft={1} width={w + 1}>
