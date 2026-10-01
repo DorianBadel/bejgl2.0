@@ -48,15 +48,16 @@ export function DebtRow({ leg, width, selected, showDate }: { leg: DebtLeg; widt
   const dateW = showDate ? 7 : 0
   const titleW = Math.min(18, Math.max(8, Math.floor((width - 20 - dateW) / 2)))
   const noteW = Math.max(0, width - 4 - dateW - titleW - 15)
-  const note = [x.note, x.recurringId ? "↻" : "", width > 60 ? `· ${account?.name ?? ""}` : ""].filter(Boolean).join(" ")
+  // once a debt is settled both legs go grey; the loan leg also says so, since the settlement may sit in another month
+  const note = [x.note, x.recurringId ? "↻" : "", !leg.settle && x.settled ? "✓ settled" : "", width > 60 ? `· ${account?.name ?? ""}` : ""].filter(Boolean).join(" ")
   return (
-    <text height={1} bg={selected ? C.sel : undefined} fg={C.text}>
+    <text height={1} bg={selected ? C.sel : undefined} fg={x.settled ? C.dim : C.text}>
       <span fg={selected ? C.accent : C.bg}>{selected ? "▌" : " "}</span>
       {showDate ? <span fg={C.faint}>{fit(leg.date.slice(8) + "." + leg.date.slice(5, 7), dateW)}</span> : null}
-      <span fg={C.transfer}>{"⇆ "}</span>
+      <span fg={leg.settle ? C.income : C.transfer}>{leg.settle ? "✓ " : "⇆ "}</span>
       {fit(title, titleW)}
       <span fg={C.dim}>{fit(note, noteW)}</span>
-      <span fg={leg.incoming ? C.income : C.expense}>{rfit(amount, 15)}</span>
+      <span fg={x.settled ? C.dim : leg.incoming ? C.income : C.expense}>{rfit(amount, 15)}</span>
     </text>
   )
 }
@@ -105,7 +106,8 @@ export function Transactions({ active, width, height }: TabProps) {
       if (!e) return
       if (e.kind === "debt") {
         const person = personById(data, e.leg.debt.personId)
-        if ((ch === "e" || key.name === "return") && person) return store.openForm(debtForm(store, person, e.leg.debt))
+        // a settlement leg opens the debt with the cursor on its settlement account and date
+        if ((ch === "e" || key.name === "return") && person) return store.openForm(debtForm(store, person, e.leg.debt, undefined, { focusSettlement: e.leg.settle }))
         if (ch === "y") return store.toast("debts repeat from the people tab · o there", "warn")
         return
       }

@@ -110,9 +110,10 @@ from, and on which date. Nowhere is always an option and leaves the balances alo
 e.g. `Bank → Cash`. Cross-currency legs use the stored rates.
 
 Every leg that touches an account appears in the log, marked `⇆`: "Lent to Ana", "Ana paid back", "Borrowed from
-Ana", "Paid back Ana". Legs booked by a repeating debt carry `↻` like any other repeat. They move balances but are not
-income or spending, so the month totals ignore them. `e` on a leg edits the debt; settling and deleting stay on the
-people tab.
+Ana", "Paid back Ana". Once a debt is settled both its legs are greyed out: the settlement is marked `✓` and the loan it closes says `✓ settled`. Legs booked by
+a repeating debt carry `↻` like any other repeat. They move balances but are not income or spending, so the month totals
+ignore them. `e` on a leg edits the debt; on a settlement it lands on **Settled in** and **Settled on**, so the account
+and date of a settlement can be changed like any transaction. Settling and deleting stay on the people tab.
 
 ## Repeating debts
 

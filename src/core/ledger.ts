@@ -97,7 +97,8 @@ export type LogEntry = { kind: "tx"; id: string; date: string; tx: Transaction }
 
 /** Transactions and debt legs of a month, newest first. Debt legs sort after the transactions of their day. */
 export function monthLog(d: Data, month: string): LogEntry[] {
-  const order = (e: LogEntry) => (e.kind === "tx" ? e.tx.createdAt : 0)
+  // within a day: transactions newest first, then settlements, then the loans themselves
+  const order = (e: LogEntry) => (e.kind === "tx" ? e.tx.createdAt : e.leg.settle ? 1 : 0)
   const entries: LogEntry[] = monthTransactions(d, month).map((tx) => ({ kind: "tx", id: tx.id, date: tx.date, tx }))
   for (const x of d.debts)
     for (const leg of debtLegs(d, x)) if (monthKey(leg.date) === month) entries.push({ kind: "debt", id: `${x.id}${leg.settle ? "+settled" : ""}`, date: leg.date, leg })

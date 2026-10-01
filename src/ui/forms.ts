@@ -180,15 +180,19 @@ export const cadence = (freq: Freq, interval: number) => (interval === 1 ? ADVER
  * A debt, the rule of a repeating debt, or both at once: a new debt with Repeat set becomes a
  * rule whose first occurrence is the date given. Pass `rule` to edit an existing rule.
  */
-export function debtForm(store: Store, person: Person, existing?: Debt, rule?: RecurringDebt): FormSpec {
+export function debtForm(store: Store, person: Person, existing?: Debt, rule?: RecurringDebt, opts: { focusSettlement?: boolean } = {}): FormSpec {
   const d = store.data
   const from = existing ?? rule
   const repeatable = !existing
+  const settled = !!existing?.settled
   // the debt is denominated in the account it moved through, or in the picked currency when it came from nowhere
   const debtCurrency = (v: Record<string, string>) => accountById(d, v.account === NOWHERE ? undefined : v.account)?.currency ?? v.currency ?? d.mainCurrency
+  // the settlement fields come after direction, amount, note, account, (currency when from nowhere) and date
+  const settlementAt = existing?.accountId ? 5 : 6
   return {
     title: rule ? `edit repeating debt · ${person.name}` : `${existing ? "edit" : "new"} debt · ${person.name}`,
     quick: 2,
+    focus: opts.focusSettlement && settled ? settlementAt : undefined,
     fields: [
       { key: "direction", label: "Who owes", type: "pick", initial: from?.direction ?? "they_owe", options: [{ value: "they_owe", label: `${person.name} owes me`, color: C.income }, { value: "i_owe", label: `I owe ${person.name}`, color: C.expense }] },
       { key: "amount", label: "Amount", type: "amount", initial: from ? minorToInput(from.amount) : "", suffix: (v) => symbol(debtCurrency(v)) },
@@ -202,13 +206,17 @@ export function debtForm(store: Store, person: Person, existing?: Debt, rule?: R
         options: [...(rule ? [] : [{ value: "never", label: "never" }]), ...(Object.keys(FREQ_LABEL) as Freq[]).map((f) => ({ value: f, label: `every ${FREQ_LABEL[f][0]}` }))],
       },
       { key: "interval", label: "Interval", type: "number", initial: String(rule?.interval ?? 1), hidden: (v) => !repeatable || v.freq === "never", suffix: (v) => (v.freq && v.freq !== "never" ? `× ${FREQ_LABEL[v.freq as Freq][0]}, from the date above` : "") },
+      // a settled debt also carries its settlement, editable like any other movement of money
+      { key: "settledAccount", label: (v) => (v.direction === "i_owe" ? "Settled from" : "Settled in"), type: "pick", initial: existing?.settledAccountId ?? NOWHERE, options: accountOrNowhere(d), hidden: () => !settled },
+      { key: "settledDate", label: "Settled on", type: "date", initial: existing?.settledDate ?? existing?.date ?? "", hidden: () => !settled },
     ],
     onSubmit: (v) => {
       const accountId = v.account === NOWHERE ? undefined : v.account
       const core = { personId: person.id, direction: v.direction as Debt["direction"], amount: parseAmount(v.amount!)!, currency: debtCurrency(v), note: v.note!.trim(), accountId }
       if (!repeatable || v.freq === "never") {
+        const settlement = settled ? { settledAccountId: v.settledAccount === NOWHERE ? undefined : v.settledAccount, settledDate: v.settledDate } : {}
         store.commit(
-          (x) => upsert(x, "debts", { ...core, id: existing?.id, date: v.date!, settled: existing?.settled ?? false, settledAccountId: existing?.settledAccountId, settledDate: existing?.settledDate, recurringId: existing?.recurringId }),
+          (x) => upsert(x, "debts", { ...core, id: existing?.id, date: v.date!, settled, ...settlement, recurringId: existing?.recurringId }),
           `debt ${existing ? "updated" : "saved"}`,
         )
         return
