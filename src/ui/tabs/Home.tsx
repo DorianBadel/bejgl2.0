@@ -1,9 +1,12 @@
-import { monthKey, monthLabel, today } from "../../core/dates"
-import { accountBalance, categorySpend, monthLog, monthTotals, netWorth } from "../../core/ledger"
+import { useKeyboard } from "@opentui/react"
+import { useEffect, useState } from "react"
+import { monthKey, monthLabel, monthRange, shiftMonth, today } from "../../core/dates"
+import { accountBalance, categorySpend, earliestMonth, monthLog, monthTotals, netWorth } from "../../core/ledger"
 import { formatMinor, formatMoney, symbol, toMain } from "../../core/money"
 import { Donut } from "../Donut"
-import { useStore, useTween } from "../store"
+import { charOf, useStore, useTween } from "../store"
 import { C, bar, fit, rfit } from "../theme"
+import { Trends, trendColumns, useGrow } from "./Trends"
 import { LogRow } from "./Transactions"
 
 export interface TabProps {
@@ -12,9 +15,46 @@ export interface TabProps {
   visible: boolean
   width: number
   height: number
+  /** ask the layout for a row of this tab's own, or give it back */
+  setWide?: (wide: boolean) => void
 }
 
-export function Home({ visible, width, height }: TabProps) {
+/** Months between two month keys, inclusive: monthsBetween("2026-07", "2026-09") → 3. */
+const monthsBetween = (from: string, to: string) => (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) + 1
+
+export function Home({ active, visible, width, height, setWide }: TabProps) {
+  const store = useStore()
+  const now = monthKey(today())
+  // l slides from the overview to the trends chart and h slides back; j/k walk the months while charting
+  const [view, setView] = useState<"overview" | "trends">("overview")
+  const [cursor, setCursor] = useState(now)
+  const trends = view === "trends"
+  // every month since the first transaction, at least a year, as many as the pane fits
+  const wanted = Math.max(12, monthsBetween(earliestMonth(store.data) ?? now, now))
+  const months = monthRange(now, trendColumns(width, wanted).count)
+  const oldest = months[0]!
+
+  useKeyboard((key) => {
+    if (!active || store.modal) return
+    const ch = charOf(key)
+    if (!trends) {
+      if (ch === "l" || key.name === "right") return (setCursor(now), setView("trends"))
+      return
+    }
+    if (ch === "h" || key.name === "left") return setView("overview")
+    if (ch === "j" || key.name === "down") return setCursor((m) => (m > oldest ? shiftMonth(m, -1) : m))
+    if (ch === "k" || key.name === "up") return setCursor((m) => (m < now ? shiftMonth(m, 1) : m))
+    if (ch === "T") return setCursor(now)
+  })
+  // the chart wants the whole width, so the tiling gives this pane a row of its own while it shows
+  useEffect(() => setWide?.(trends), [trends])
+  const grow = useGrow(trends && visible)
+
+  if (trends) return <Trends months={months} cursor={cursor < oldest ? oldest : cursor} width={width} height={height} grow={grow} />
+  return <Overview visible={visible} width={width} height={height} />
+}
+
+function Overview({ visible, width, height }: { visible: boolean; width: number; height: number }) {
   const { data } = useStore()
   const month = monthKey(today())
   const main = data.mainCurrency

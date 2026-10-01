@@ -102,3 +102,13 @@ export function parseDate(input: string, base: string = today()): string | null 
   if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null
   return toISO(date)
 }
+
+/** The `n` month keys ending at `end`, oldest first: monthRange("2026-09", 3) → ["2026-07", "2026-08", "2026-09"]. */
+export function monthRange(end: string, n: number): string[] {
+  return Array.from({ length: Math.max(0, n) }, (_, i) => shiftMonth(end, i - n + 1))
+}
+
+/** "Sep" */
+export function monthShort(key: string): string {
+  return MONTHS[Number(key.slice(5, 7)) - 1]!.slice(0, 3)
+}

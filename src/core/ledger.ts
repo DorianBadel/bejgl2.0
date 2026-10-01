@@ -136,6 +136,24 @@ export function monthTotals(d: Data, month: string): { income: number; expense: 
   return totalsOf(d, d.transactions.filter((t) => monthKey(t.date) === month))
 }
 
+/** Income and expense of each month given, in the main currency, in the order given. */
+export function monthSeries(d: Data, months: string[]): { month: string; income: number; expense: number }[] {
+  const byMonth = new Map<string, Transaction[]>()
+  for (const t of d.transactions) {
+    const k = monthKey(t.date)
+    if (!byMonth.has(k)) byMonth.set(k, [])
+    byMonth.get(k)!.push(t)
+  }
+  return months.map((month) => ({ month, ...totalsOf(d, byMonth.get(month) ?? []) }))
+}
+
+/** The month of the oldest transaction, or undefined when there is none. */
+export function earliestMonth(d: Data): string | undefined {
+  let min: string | undefined
+  for (const t of d.transactions) if (!min || t.date < min) min = t.date
+  return min && monthKey(min)
+}
+
 /** Expense totals per category for a month, in main currency, largest first. */
 export function categorySpend(d: Data, month: string): { category: Category | undefined; total: number }[] {
   const totals = new Map<string, number>()

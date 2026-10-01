@@ -12,18 +12,17 @@ import { People } from "./tabs/People"
 import { Repeats } from "./tabs/Repeats"
 import { Transactions } from "./tabs/Transactions"
 import { C, fit } from "./theme"
-import { firstVisible, tile } from "./tiling"
+import { firstVisible, flow, tile } from "./tiling"
 
 // minW: the narrowest a pane stays readable, border included. Wider terminals tile several panes.
 const TABS = [
-  { name: "home", view: Home, minW: 52, hints: "" },
+  { name: "home", view: Home, minW: 52, hints: "l trends · h overview · j/k month · T now" },
   { name: "log", view: Transactions, minW: 56, hints: "h/l month · / find · e edit · y again · dd del" },
   { name: "accounts", view: Accounts, minW: 52, hints: "n new · e edit · c correct balance · r rate · R fetch" },
   { name: "categories", view: Categories, minW: 36, hints: "n new · e edit · dd del" },
   { name: "repeats", view: Repeats, minW: 60, hints: "n new · e edit · dd del" },
   { name: "people", view: People, minW: 44, hints: "n person · o debt · l open · h back · x settle · dd del" },
 ]
-const MIN_WIDTHS = TABS.map((t) => t.minW)
 
 const HELP: [string, string][] = [
   ["a  i  t", "add expense · income · transfer"],
@@ -34,6 +33,7 @@ const HELP: [string, string][] = [
   ["u  ^r", "undo · redo"],
   ["S", "sync now"],
   ["h l", "prev · next month (log)"],
+  ["l  h  j k", "trends · overview · month (home)"],
   ["/  y", "find · same again today (log)"],
   ["o  x", "add debt · settle (people)"],
   ["c", "correct a balance (accounts)"],
@@ -59,6 +59,9 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
   const [help, setHelp] = useState(false)
   const [capture, setCapture] = useState(false)
   const dateHint = useRef<string | undefined>(undefined)
+  // a tab may ask for a row of its own, e.g. the home tab while it shows the trends chart
+  const [wideTabs, setWideTabs] = useState<boolean[]>(() => TABS.map(() => false))
+  const setWide = (i: number, wide: boolean) => setWideTabs((w) => (w[i] === wide ? w : w.map((x, j) => (j === i ? wide : x))))
 
   const store: Store = useMemo(
     () => ({ data: state.data, commit: state.commit, undo: state.undo, redo: state.redo, toast: state.toast, sync: state.sync, openForm: setForm, dateHint, setCapture, modal: !!form || help || capture }),
@@ -100,9 +103,13 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
 
   const bodyH = height - 3
   const compact = width < 66
+  const minWidths = TABS.map((t, i) => (wideTabs[i] ? Math.max(t.minW, width) : t.minW))
   const first = useRef(0)
-  first.current = firstVisible(MIN_WIDTHS, first.current, tab, width, bodyH)
-  const tiles = tile(MIN_WIDTHS, first.current, width, bodyH)
+  // a wide pane still lets the others tile below it, but only where the terminal tiles anyway:
+  // a one-pane terminal keeps the whole screen for the wide pane
+  const stack = wideTabs.some(Boolean) && flow(TABS.map((t) => t.minW), first.current, width, bodyH).flat().length > 1
+  first.current = firstVisible(minWidths, first.current, tab, width, bodyH, stack)
+  const tiles = tile(minWidths, first.current, width, bodyH, stack)
   // a lone pane needs no frame; that is also the phone layout
   const framed = tiles.length > 1
   return (
@@ -145,7 +152,7 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
                 flexDirection="column"
                 overflow="hidden"
               >
-                <View active={i === tab} visible={!!at} width={(at?.width ?? width) - edge} height={(at?.height ?? bodyH) - edge} />
+                <View active={i === tab} visible={!!at} width={(at?.width ?? width) - edge} height={(at?.height ?? bodyH) - edge} setWide={(wide) => setWide(i, wide)} />
               </box>
             )
           })}

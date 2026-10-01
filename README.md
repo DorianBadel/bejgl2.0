@@ -91,6 +91,7 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 | `n` `e` `dd` | new, edit, delete |
 | `u` `^r` | undo, redo |
 | `S` | sync now |
+| `l` `h` `j` `k` `T` | home: trends chart, back to overview, older/newer month, this month |
 | `h` `l` `T` | log: previous, next, current month |
 | `/` `y` | log: find, same transaction again today |
 | `o` `l` `h` `x` | people: add debt, open debts, back, settle |
@@ -100,6 +101,15 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 
 In forms: `⏎` next field then save, `tab`/`⇧tab` move, `^s` save now, `esc` cancel, typing filters lists and `↑↓` or
 `^n ^p` choose.
+
+## Trends
+
+`l` on the home tab slides from the overview to a chart of income and spending per month, in EUR, and `h` slides back.
+Each month has a green income bar and a red expense bar; the dotted line is the average monthly spend over the months
+shown. `j` and `k` walk the months, `T` jumps back to this month, and the header and the top categories below the chart
+follow the selected month. The chart shows every month since your first transaction, at least a year, as many as fit.
+When panes are tiled the home pane takes a full-width, double-height row while the chart is up, so it gets the room,
+and the other panes tile below it.
 
 ## Debts and accounts
 

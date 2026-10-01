@@ -37,3 +37,16 @@ test("the focused pane is always on screen and the view scrolls as little as nee
   // at the end, earlier panes are pulled in rather than leaving empty room
   expect(flow(W, firstVisible(W, 0, 5, 120, 29), 120, 29).flat()).toEqual([2, 3, 4, 5])
 })
+
+test("a pane as wide as the terminal takes a row of its own and the rest stack below it", () => {
+  const wide = [130, 56, 52, 36, 60, 44]
+  // without stacking it is the phone layout: that one pane, full screen
+  expect(flow(wide, 0, 130, 40)).toEqual([[0]])
+  expect(flow(wide, 0, 130, 40, true)).toEqual([[0], [1, 2], [3, 4]])
+  const tiles = tile(wide, 0, 130, 40, true)
+  expect(tiles[0]).toMatchObject({ index: 0, left: 0, top: 0, width: 130 })
+  // the chart row is twice as tall as an ordinary row, and the rows still cover the screen exactly
+  expect(tiles[0]!.height).toBe(20)
+  expect(tiles.reduce((s, t) => s + t.width * t.height, 0)).toBe(130 * 40)
+  expect(Math.max(...tiles.map((t) => t.top + t.height))).toBe(40)
+})

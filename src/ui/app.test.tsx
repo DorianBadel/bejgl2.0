@@ -276,3 +276,56 @@ test("the expense form asks for the date before the account", async () => {
   expect(form.indexOf("Date")).toBeLessThan(form.indexOf("Account"))
   renderer.destroy()
 })
+
+/** Seed data plus a few months of spending and income, so the trends chart has something to draw. */
+function withHistory(): Data {
+  const { addMonths } = require("../core/dates") as typeof import("../core/dates")
+  let d = seedData()
+  const bank = d.accounts[1]!.id
+  const food = d.categories[0]!.id
+  const fun = d.categories[5]!.id
+  const salary = d.categories.find((c) => c.kind === "income")!.id
+  for (let back = 7; back >= 0; back--) {
+    const date = addMonths(today(), -back).slice(0, 8) + "10"
+    d = addTransaction(d, { type: "income", date, amount: 2400_00, accountId: bank, categoryId: salary, note: "pay" })
+    d = addTransaction(d, { type: "expense", date, amount: (300 + back * 90) * 100, accountId: bank, categoryId: food, note: "groceries" })
+    if (back % 2) d = addTransaction(d, { type: "expense", date, amount: 150_00, accountId: bank, categoryId: fun, note: "cinema" })
+  }
+  return d
+}
+
+test("l on home opens the trends chart, j/k walk the months, h returns", async () => {
+  const { keys, frame, renderer } = await boot(100, 30, withHistory())
+  expect(await frame("home")).toContain("net worth")
+  await keys.pressKey("l")
+  await act(async () => void (await Bun.sleep(700))) // let the bars grow in
+  const trends = await frame("trends")
+  expect(trends).toContain("trends · ")
+  expect(trends).toContain("+2 400.00")
+  expect(trends).toContain("−300.00")
+  expect(trends).toContain("avg −")
+  expect(trends).toContain("█")
+  expect(trends).toContain("spent in")
+  await keys.pressKey("j")
+  await act(async () => void (await Bun.sleep(500)))
+  expect(await frame("one month back")).toContain("−540.00") // 390 groceries + 150 cinema
+  await keys.pressKey("h")
+  expect(await frame("back")).toContain("net worth")
+  renderer.destroy()
+})
+
+test("the trends chart takes a full row when panes are tiled", async () => {
+  const { keys, frame, renderer } = await boot(130, 40, withHistory())
+  expect(await frame("tiled")).toContain("─ 2 log ─")
+  await keys.pressKey("l")
+  await act(async () => void (await Bun.sleep(700)))
+  const wide = await frame("wide trends")
+  // the home pane now spans the whole width, so the log is on the next row rather than beside it
+  const homeLine = wide.split("\n").find((l) => l.includes("─ 1 home ─"))!
+  expect(homeLine).not.toContain("─ 2 log ─")
+  expect(wide).toContain("─ 2 log ─")
+  await keys.pressKey("h")
+  const backLine = (await frame("tiled again")).split("\n").find((l) => l.includes("─ 1 home ─"))!
+  expect(backLine).toContain("─ 2 log ─")
+  renderer.destroy()
+})
