@@ -70,15 +70,20 @@ export function monthTransactions(d: Data, month: string): Transaction[] {
     .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1))
 }
 
-export function monthTotals(d: Data, month: string): { income: number; expense: number } {
+/** Income and expense of the given transactions, each converted to the main currency. Corrections and transfers are skipped. */
+export function totalsOf(d: Data, txs: Iterable<Transaction>): { income: number; expense: number } {
   let income = 0
   let expense = 0
-  for (const t of d.transactions) {
-    if (monthKey(t.date) !== month || t.adjustment) continue
+  for (const t of txs) {
+    if (t.adjustment) continue
     if (t.type === "income") income += txMain(d, t)
     else if (t.type === "expense") expense += txMain(d, t)
   }
   return { income, expense }
+}
+
+export function monthTotals(d: Data, month: string): { income: number; expense: number } {
+  return totalsOf(d, d.transactions.filter((t) => monthKey(t.date) === month))
 }
 
 /** Expense totals per category for a month, in main currency, largest first. */

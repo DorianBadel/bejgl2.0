@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { addMonths, nextOccurrence, parseDate } from "./dates"
-import { accountBalance, addTransaction, correctBalance, monthTotals, deleteBlocker, emptyData, materialiseRecurring, netWorth, personBalance, remove, upsert } from "./ledger"
+import { accountBalance, addTransaction, correctBalance, monthTotals, totalsOf, deleteBlocker, emptyData, materialiseRecurring, netWorth, personBalance, remove, upsert } from "./ledger"
 import { convert, formatMinor, parseAmount, parseBalance } from "./money"
 import type { Data } from "./types"
 
@@ -45,6 +45,18 @@ test("balances: expense, income, cross-currency transfer", () => {
   expect(accountBalance(d, "eur")).toBe(35_00)
   expect(accountBalance(d, "nok")).toBe(500_00)
   expect(netWorth(d)).toBe(85_00)
+})
+
+test("totalsOf converts a filtered list to the main currency", () => {
+  let d = fixture()
+  d = addTransaction(d, { type: "expense", date: "2026-09-01", amount: 20_00, accountId: "eur", categoryId: "food", note: "lunch" })
+  d = addTransaction(d, { type: "expense", date: "2026-09-02", amount: 300_00, accountId: "nok", categoryId: "food", note: "lunch" })
+  d = addTransaction(d, { type: "income", date: "2026-09-03", amount: 1000_00, accountId: "nok", note: "salary" })
+  d = addTransaction(d, { type: "transfer", date: "2026-09-04", amount: 50_00, accountId: "eur", toAccountId: "nok", note: "lunch" })
+  const lunch = d.transactions.filter((t) => t.note === "lunch")
+  // 20 EUR + 300 NOK at 10 NOK/EUR = 50 EUR; the transfer does not count
+  expect(totalsOf(d, lunch)).toEqual({ income: 0, expense: 50_00 })
+  expect(monthTotals(d, "2026-09")).toEqual({ income: 100_00, expense: 50_00 })
 })
 
 test("transfer keeps an explicit received amount", () => {

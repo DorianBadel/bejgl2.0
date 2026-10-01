@@ -3,6 +3,7 @@ import type { KeyEvent } from "@opentui/core"
 import { useReducer, useRef } from "react"
 import { dayLabel, addDays, parseDate, today } from "../core/dates"
 import { parseAmount } from "../core/money"
+import { editLine, lineOf, viewLine, type Line } from "./lineEdit"
 import { charOf } from "./store"
 import { C, fit, windowStart } from "./theme"
 
@@ -82,9 +83,9 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
   const accent = spec.accent ?? C.accent
   // Form state lives in a ref and is resolved at event time, so a burst of keys
   // (fast typing, paste, a laggy phone) never acts on a stale render.
-  const st = useRef<{ texts: Values; picks: Record<string, PickState>; focus: number; error: string | null }>(null!)
+  const st = useRef<{ texts: Record<string, Line>; picks: Record<string, PickState>; focus: number; error: string | null }>(null!)
   st.current ??= {
-    texts: Object.fromEntries(spec.fields.map((f) => [f.key, f.initial ?? ""])),
+    texts: Object.fromEntries(spec.fields.map((f) => [f.key, lineOf(f.initial ?? "")])),
     // hi -1 = untouched: resolves to the initial option once the options are known
     picks: Object.fromEntries(spec.fields.filter((f) => f.type === "pick").map((f) => [f.key, { query: "", hi: -1 }])),
     focus: spec.focus ?? 0,
@@ -109,7 +110,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
         options = rank(all, p.query)
         if (p.hi < 0) p.hi = Math.max(0, options.findIndex((o) => o.value === f.initial))
         values[f.key] = options[Math.min(p.hi, options.length - 1)]?.value ?? ""
-      } else values[f.key] = s.texts[f.key] ?? ""
+      } else values[f.key] = s.texts[f.key]?.text ?? ""
       shown.push({ field: f, options })
     }
     const at = Math.min(s.focus, shown.length - 1)
@@ -162,12 +163,9 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
       else if (ch) Object.assign(p, { query: p.query + ch, hi: 0 })
       return
     }
-    const text = s.texts[f.key] ?? ""
-    if (f.type === "date" && (up || down)) s.texts[f.key] = addDays(parseDate(text) ?? today(), up ? 1 : -1)
-    else if (key.name === "backspace") s.texts[f.key] = [...text].slice(0, -1).join("")
-    else if (key.ctrl && key.name === "u") s.texts[f.key] = ""
-    else if (key.ctrl && key.name === "w") s.texts[f.key] = text.replace(/\S*\s*$/, "")
-    else if (ch) s.texts[f.key] = text + ch
+    const line = s.texts[f.key] ?? lineOf("")
+    if (f.type === "date" && (up || down)) s.texts[f.key] = lineOf(addDays(parseDate(line.text) ?? today(), up ? 1 : -1))
+    else s.texts[f.key] = editLine(line, key) ?? line
   }
   useKeyboard((key) => {
     onKey(key)
@@ -175,7 +173,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
   })
 
   const { values, shown, at, current, quick } = resolve()
-  const { picks, error } = st.current
+  const { texts, picks, error } = st.current
 
   const w = Math.min(54, width - 2)
   const labelW = Math.max(...shown.map((s) => s.field.label.length)) + 2
@@ -205,28 +203,30 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
       {shown.map(({ field: f, options }, i) => {
         const focused = i === at
         const value = values[f.key]!
-        let body: string
+        // text fields show a movable caret; pick fields keep theirs at the end of the query
+        let line: Line
         let color = C.text
         if (f.type === "pick") {
           const p = picks[f.key]!
           const chosen = options[Math.min(p.hi, options.length - 1)]
-          if (focused && p.query) body = p.query
+          if (focused && p.query) line = lineOf(p.query)
           else {
-            body = chosen?.label ?? "—"
+            line = lineOf(chosen?.label ?? "—")
             color = chosen?.color ?? C.text
           }
-        } else body = value
-        const placeholder = !body && !focused ? (f.placeholder ?? "") : ""
+        } else line = texts[f.key] ?? lineOf(value)
+        const placeholder = !line.text && !focused ? (f.placeholder ?? "") : ""
         const suffix = f.type === "date" ? (parseDate(value) ? dayLabel(parseDate(value)!) : "?") : (f.suffix?.(values) ?? "")
         const room = inner - (suffix ? suffix.length + 1 : 0) - 1
-        const visible = [...body].slice(-Math.max(1, room)).join("")
+        const { before, after } = viewLine(line, room)
         return (
           <box key={f.key} flexDirection="column">
             <box flexDirection="row" height={1} backgroundColor={focused ? C.sel : C.panel}>
               <text fg={focused ? accent : C.dim}>{fit((focused ? "▌" : " ") + f.label, labelW + 1)}</text>
               <text fg={color}>
-                {visible}
+                {before}
                 {focused ? <span fg={accent}>▏</span> : null}
+                {after}
                 <span fg={C.faint}>{placeholder}</span>
                 {suffix ? <span fg={C.dim}> {suffix}</span> : null}
               </text>

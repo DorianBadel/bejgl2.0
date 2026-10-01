@@ -1,11 +1,12 @@
 import { useKeyboard } from "@opentui/react"
 import { useEffect, useState } from "react"
 import { dayLabel, monthKey, monthLabel, shiftMonth, today } from "../../core/dates"
-import { accountById, categoryById, deleteTransaction, monthTotals, monthTransactions } from "../../core/ledger"
+import { accountById, categoryById, deleteTransaction, monthTransactions, totalsOf } from "../../core/ledger"
 import { formatMinor, formatMoney } from "../../core/money"
 import type { Transaction } from "../../core/types"
 import { duplicateTxForm, editTxForm } from "../forms"
-import { charOf, useStore, useVimList } from "../store"
+import { editLine, lineOf } from "../lineEdit"
+import { useStore, useVimList } from "../store"
 import { C, fit, rfit, windowStart } from "../theme"
 import type { TabProps } from "./Home"
 
@@ -41,8 +42,10 @@ export function Transactions({ active, width, height }: TabProps) {
   const store = useStore()
   const { data } = store
   const [month, setMonth] = useState(monthKey(today()))
-  const [query, setQuery] = useState("")
+  const [search, setSearch] = useState(lineOf(""))
   const [searching, setSearching] = useState(false)
+  const query = search.text
+  const setQuery = (text: string) => setSearch(lineOf(text))
 
   const q = query.toLowerCase()
   const list = monthTransactions(data, month).filter((t) => {
@@ -84,9 +87,8 @@ export function Transactions({ active, width, height }: TabProps) {
     if (!active || !searching) return
     if (key.name === "return") return setSearching(false)
     if (key.name === "escape") return (setQuery(""), setSearching(false))
-    if (key.name === "backspace") return setQuery((q) => q.slice(0, -1))
-    const ch = charOf(key)
-    if (ch) setQuery((q) => q + ch)
+    const next = editLine(search, key)
+    if (next) setSearch(next)
   })
 
   const rows: Row[] = []
@@ -98,7 +100,8 @@ export function Transactions({ active, width, height }: TabProps) {
     rows.push({ tx, index: i })
   })
 
-  const totals = monthTotals(data, month)
+  // header totals follow the filter, so "/" shows what the visible rows add up to, in the main currency
+  const totals = totalsOf(data, list)
   const w = Math.min(width - 2, 96)
   const bodyH = Math.max(1, height - 3)
   const start = windowStart(rows.length, selectedRow, bodyH)
@@ -115,8 +118,9 @@ export function Transactions({ active, width, height }: TabProps) {
         <span fg={C.expense}>{"  −" + formatMinor(totals.expense)}</span>
         {searching || query ? (
           <span fg={C.accent}>
-            {"   /" + query}
+            {"   /" + [...query].slice(0, search.cursor).join("")}
             {searching ? "▏" : ""}
+            {[...query].slice(search.cursor).join("")}
           </span>
         ) : null}
       </text>
