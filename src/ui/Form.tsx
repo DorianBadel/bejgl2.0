@@ -18,7 +18,8 @@ export type Values = Record<string, string>
 
 export interface Field {
   key: string
-  label: string
+  /** may depend on the fields above it, e.g. "Paid from" vs "Received in" */
+  label: string | ((v: Values) => string)
   type: "text" | "amount" | "number" | "date" | "pick"
   initial?: string
   optional?: boolean
@@ -67,9 +68,11 @@ function rank(options: Option[], query: string): Option[] {
   return hit.sort((a, b) => score(a) - score(b))
 }
 
-function validate(f: Field, value: string): string | null {
-  if (f.type === "pick") return value ? null : `pick a ${f.label.toLowerCase()}`
-  if (!value.trim()) return f.optional || f.type === "date" ? null : `${f.label.toLowerCase()} is required`
+const labelOf = (f: Field, v: Values): string => (typeof f.label === "function" ? f.label(v) : f.label)
+
+function validate(f: Field, value: string, label: string): string | null {
+  if (f.type === "pick") return value ? null : `pick a ${label.toLowerCase()}`
+  if (!value.trim()) return f.optional || f.type === "date" ? null : `${label.toLowerCase()} is required`
   if (f.type === "amount") return parseAmount(value) === null ? "enter an amount like 12.50" : null
   if (f.type === "number") return Number(value.replace(",", ".")) > 0 ? null : "enter a number above 0"
   if (f.type === "date") return parseDate(value) ? null : "try 14, 14.9, -2, y or 2026-09-14"
@@ -97,7 +100,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
   const resolve = () => {
     const s = st.current
     const values: Values = {}
-    const shown: { field: Field; options: Option[] }[] = []
+    const shown: { field: Field; options: Option[]; label: string }[] = []
     for (const f of spec.fields) {
       if (f.hidden?.(values)) {
         values[f.key] = ""
@@ -111,7 +114,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
         if (p.hi < 0) p.hi = Math.max(0, options.findIndex((o) => o.value === f.initial))
         values[f.key] = options[Math.min(p.hi, options.length - 1)]?.value ?? ""
       } else values[f.key] = s.texts[f.key]?.text ?? ""
-      shown.push({ field: f, options })
+      shown.push({ field: f, options, label: labelOf(f, values) })
     }
     const at = Math.min(s.focus, shown.length - 1)
     return { values, shown, at, current: shown[at]!, quick: spec.quick ?? shown.length - 1 }
@@ -121,7 +124,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
     const s = st.current
     const { values, shown } = resolve()
     for (let i = 0; i < shown.length; i++) {
-      const problem = validate(shown[i]!.field, values[shown[i]!.field.key]!)
+      const problem = validate(shown[i]!.field, values[shown[i]!.field.key]!, shown[i]!.label)
       if (problem) {
         s.focus = i
         s.error = problem
@@ -144,7 +147,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
     if (key.ctrl && key.name === "s") return submit()
     if (key.name === "return") {
       if (at >= quick || at === shown.length - 1) return submit()
-      const problem = validate(f, values[f.key]!)
+      const problem = validate(f, values[f.key]!, current.label)
       if (problem) s.error = problem
       else s.focus = at + 1
       return
@@ -176,7 +179,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
   const { texts, picks, error } = st.current
 
   const w = Math.min(54, width - 2)
-  const labelW = Math.max(...shown.map((s) => s.field.label.length)) + 2
+  const labelW = Math.max(...shown.map((s) => s.label.length)) + 2
   const inner = w - 4 - labelW
   const listRows = current.field.type === "pick" ? Math.min(MAX_OPTIONS, Math.max(1, current.options.length)) : 0
   const h = shown.length + listRows + 5
@@ -200,7 +203,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
       paddingRight={1}
       flexDirection="column"
     >
-      {shown.map(({ field: f, options }, i) => {
+      {shown.map(({ field: f, options, label }, i) => {
         const focused = i === at
         const value = values[f.key]!
         // text fields show a movable caret; pick fields keep theirs at the end of the query
@@ -222,7 +225,7 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
         return (
           <box key={f.key} flexDirection="column">
             <box flexDirection="row" height={1} backgroundColor={focused ? C.sel : C.panel}>
-              <text fg={focused ? accent : C.dim}>{fit((focused ? "▌" : " ") + f.label, labelW + 1)}</text>
+              <text fg={focused ? accent : C.dim}>{fit((focused ? "▌" : " ") + label, labelW + 1)}</text>
               <text fg={color}>
                 {before}
                 {focused ? <span fg={accent}>▏</span> : null}

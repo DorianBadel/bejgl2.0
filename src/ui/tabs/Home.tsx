@@ -1,10 +1,10 @@
 import { monthKey, monthLabel, today } from "../../core/dates"
-import { accountBalance, categorySpend, monthTotals, monthTransactions, netWorth } from "../../core/ledger"
+import { accountBalance, categorySpend, monthLog, monthTotals, netWorth } from "../../core/ledger"
 import { formatMinor, formatMoney, symbol, toMain } from "../../core/money"
 import { Donut } from "../Donut"
 import { useStore, useTween } from "../store"
 import { C, bar, fit, rfit } from "../theme"
-import { TxRow } from "./Transactions"
+import { LogRow } from "./Transactions"
 
 export interface TabProps {
   active: boolean
@@ -25,7 +25,7 @@ export function Home({ visible, width, height }: TabProps) {
 
   const spend = categorySpend(data, month)
   const top = spend[0]?.total ?? 0
-  const recent = monthTransactions(data, month)
+  const recent = monthLog(data, month)
   // net worth 2 + gap + month 1 + gap + accounts header
   const summaryH = 6 + data.accounts.length
   const wanted = (spend.length ? Math.min(spend.length, 5) + 2 : 0) + (recent.length ? Math.min(recent.length, 5) + 2 : 0)
@@ -91,8 +91,8 @@ export function Home({ visible, width, height }: TabProps) {
       ))}
       {recentRows ? <box height={1} /> : null}
       {recentRows ? <text fg={C.dim}>latest</text> : null}
-      {recent.slice(0, recentRows).map((t) => (
-        <TxRow key={t.id} t={t} width={fullW} selected={false} showDate />
+      {recent.slice(0, recentRows).map((e) => (
+        <LogRow key={e.id} entry={e} width={fullW} selected={false} showDate />
       ))}
       {!data.transactions.length ? (
         <text fg={C.faint}>

@@ -101,6 +101,19 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 In forms: `⏎` next field then save, `tab`/`⇧tab` move, `^s` save now, `esc` cancel, typing filters lists and `↑↓` or
 `^n ^p` choose.
 
+## Debts and accounts
+
+A debt can move money through an account or through nowhere. When adding one, **Paid from** (they owe you) or
+**Received in** (you owe them) picks the account; the debt then takes that account's currency, and the balance moves.
+Settling with `x` asks the same question the other way round: where the money came back in, or which account you paid
+from, and on which date. Nowhere is always an option and leaves the balances alone. Settled debts show the route,
+e.g. `Bank → Cash`. Cross-currency legs use the stored rates.
+
+Every leg that touches an account appears in the log, marked `⇆`: "Lent to Ana", "Ana paid back", "Borrowed from
+Ana", "Paid back Ana". Legs booked by a repeating debt carry `↻` like any other repeat. They move balances but are not
+income or spending, so the month totals ignore them. `e` on a leg edits the debt; settling and deleting stay on the
+people tab.
+
 ## Repeating debts
 
 When adding a debt (`o` on the people tab), set **Repeat** to make it recur: "Ana owes me 2 € monthly". The debt's date

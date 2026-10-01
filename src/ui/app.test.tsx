@@ -92,7 +92,7 @@ test("cross-currency transfer converts at the stored rate", async () => {
 })
 
 test("people: add a person and a debt, settle it", async () => {
-  const { keys, frame, renderer } = await boot()
+  const { keys, frame, renderer, mockInput } = await boot()
   await keys.pressKey("6")
   await keys.pressKey("n")
   await keys.typeText("Ana")
@@ -102,12 +102,24 @@ test("people: add a person and a debt, settle it", async () => {
   await keys.pressEnter()
   await keys.typeText("30")
   await keys.pressEnter()
-  await keys.pressEnter()
+  await act(async () => void (mockInput.pressTab(), await Bun.sleep(5))) // note -> paid from
+  await keys.typeText("bank")
+  await keys.pressKey("s", { ctrl: true })
   const owed = await frame("debt saved")
   expect(owed).toContain("Ana")
   expect(owed).toContain("30.00 €")
+  // the loan shows in the log as a debt leg, and lowered the bank
+  await keys.pressKey("2")
+  const log = await frame("log")
+  expect(log).toContain("Lent to Ana")
+  expect(log).toContain("−30.00 €")
+  await keys.pressKey("6")
   await keys.pressKey("l")
   await keys.pressKey("x")
+  const settle = await frame("settle form")
+  expect(settle).toContain("settle · Ana")
+  expect(settle).toContain("nowhere")
+  await keys.pressEnter()
   expect(await frame("settled")).toContain("even")
   renderer.destroy()
 })
@@ -207,6 +219,7 @@ test("a debt with Repeat set becomes a rule, books what is due, and shows on the
   await keys.typeText("2")
   await keys.pressEnter() // -> note
   await keys.typeText("spotify")
+  await tab() // paid from
   await tab() // currency
   await tab() // date
   await keys.typeText(addMonths(today(), -2))
@@ -227,6 +240,7 @@ test("a debt with Repeat set becomes a rule, books what is due, and shows on the
   await keys.pressKey("l")
   await keys.pressKey("j")
   await keys.pressKey("x")
+  await keys.pressEnter() // settled nowhere
   expect(await frame("one settled")).toContain("4.00 €")
 
   await keys.pressKey("5")

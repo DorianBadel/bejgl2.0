@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { addMonths, nextOccurrence, parseDate } from "./dates"
-import { accountBalance, addTransaction, correctBalance, monthTotals, totalsOf, deleteBlocker, emptyData, materialiseRecurring, netWorth, personBalance, remove, upsert } from "./ledger"
+import { accountBalance, addTransaction, correctBalance, monthLog, monthTotals, totalsOf, deleteBlocker, emptyData, materialiseRecurring, netWorth, personBalance, remove, reopenDebt, settleDebt, upsert } from "./ledger"
 import { convert, formatMinor, parseAmount, parseBalance } from "./money"
 import type { Data } from "./types"
 
@@ -103,6 +103,58 @@ test("person balance nets unsettled debts in main currency", () => {
   d = upsert(d, "debts", { personId: pid, direction: "i_owe", amount: 100_00, currency: "NOK", note: "", date: "2026-09-01", settled: false })
   d = upsert(d, "debts", { personId: pid, direction: "they_owe", amount: 999_00, currency: "EUR", note: "", date: "2026-09-01", settled: true })
   expect(personBalance(d, pid)).toBe(20_00)
+})
+
+test("debts move money through the accounts they came from and went back to", () => {
+  let d = fixture()
+  d = upsert(d, "people", { name: "Ana" })
+  const pid = d.people[0]!.id
+  // lent 30 € from the bank: the bank drops, Ana owes 30
+  d = upsert(d, "debts", { personId: pid, direction: "they_owe", amount: 30_00, currency: "EUR", note: "", date: "2026-09-01", accountId: "eur", settled: false })
+  expect(accountBalance(d, "eur")).toBe(70_00)
+  expect(personBalance(d, pid)).toBe(30_00)
+  // she pays it back in kroner: the NOK account gains 300 kr at 10 kr/€, the bank stays down
+  d = settleDebt(d, d.debts[0]!.id, "nok")
+  expect(accountBalance(d, "nok")).toBe(300_00)
+  expect(accountBalance(d, "eur")).toBe(70_00)
+  expect(personBalance(d, pid)).toBe(0)
+  expect(deleteBlocker(d, "accounts", "nok")).toBe("account is used by a debt")
+  d = reopenDebt(d, d.debts[0]!.id)
+  expect(accountBalance(d, "nok")).toBe(0)
+  expect(d.debts[0]!.settledAccountId).toBeUndefined()
+  // borrowed 100 kr into the NOK account from nowhere in particular, then paid it back from the bank
+  d = upsert(d, "debts", { personId: pid, direction: "i_owe", amount: 100_00, currency: "NOK", note: "", date: "2026-09-02", accountId: "nok", settled: false })
+  expect(accountBalance(d, "nok")).toBe(100_00)
+  d = settleDebt(d, d.debts[1]!.id, "eur")
+  expect(accountBalance(d, "eur")).toBe(60_00)
+  // settling nowhere leaves every balance alone
+  d = settleDebt(d, d.debts[0]!.id)
+  expect(accountBalance(d, "nok")).toBe(100_00)
+  expect(netWorth(d)).toBe(70_00)
+})
+
+test("the log lists debt legs beside transactions, dated when the money moved", () => {
+  let d = fixture()
+  d = upsert(d, "people", { name: "Ana" })
+  const pid = d.people[0]!.id
+  d = addTransaction(d, { type: "expense", date: "2026-09-05", amount: 20_00, accountId: "eur", categoryId: "food", note: "" })
+  // lent from the bank on the 1st, paid back into the NOK account on the 20th of next month
+  d = upsert(d, "debts", { personId: pid, direction: "they_owe", amount: 30_00, currency: "EUR", note: "", date: "2026-09-01", accountId: "eur", settled: false })
+  // from nowhere: never in the log
+  d = upsert(d, "debts", { personId: pid, direction: "i_owe", amount: 5_00, currency: "EUR", note: "", date: "2026-09-02", settled: false })
+  d = settleDebt(d, d.debts[0]!.id, "nok", "2026-10-20")
+  const sep = monthLog(d, "2026-09")
+  expect(sep.map((e) => [e.kind, e.date])).toEqual([
+    ["tx", "2026-09-05"],
+    ["debt", "2026-09-01"],
+  ])
+  expect(sep[1]).toMatchObject({ leg: { settle: false, accountId: "eur", amount: 30_00, incoming: false } })
+  const oct = monthLog(d, "2026-10")
+  expect(oct).toHaveLength(1)
+  expect(oct[0]).toMatchObject({ leg: { settle: true, accountId: "nok", amount: 300_00, incoming: true } })
+  // the legs are not income or spending
+  expect(monthTotals(d, "2026-09")).toEqual({ income: 0, expense: 20_00 })
+  expect(monthLog(reopenDebt(d, d.debts[0]!.id), "2026-10")).toHaveLength(0)
 })
 
 test("balance correction books the difference without touching month totals", () => {

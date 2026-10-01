@@ -47,12 +47,61 @@ export const categoryById = (d: Data, id?: string) => d.categories.find((c) => c
 export const personById = (d: Data, id?: string) => d.people.find((p) => p.id === id)
 
 export function accountBalance(d: Data, accountId: string): number {
-  let bal = accountById(d, accountId)?.initial ?? 0
+  const account = accountById(d, accountId)
+  let bal = account?.initial ?? 0
   for (const t of d.transactions) {
     if (t.accountId === accountId) bal += t.type === "income" ? t.amount : -t.amount
     if (t.type === "transfer" && t.toAccountId === accountId) bal += t.toAmount ?? t.amount
   }
+  if (!account) return bal
+  for (const x of d.debts) for (const leg of debtLegs(d, x)) if (leg.accountId === accountId) bal += leg.incoming ? leg.amount : -leg.amount
   return bal
+}
+
+/** One movement of money that a debt caused on an account: the loan itself, or its settlement. */
+export interface DebtLeg {
+  debt: Debt
+  /** false: the money moved when the debt arose; true: when it was settled */
+  settle: boolean
+  date: string
+  accountId: string
+  /** minor units in the account's currency */
+  amount: number
+  /** the money came into the account, rather than leaving it */
+  incoming: boolean
+}
+
+/** The legs of a debt that touch an account: lending pays out and borrowing pays in, settling does the reverse. */
+export function debtLegs(d: Data, x: Debt): DebtLeg[] {
+  const legs: DebtLeg[] = []
+  const leg = (settle: boolean, accountId: string | undefined, date: string, incoming: boolean) => {
+    const a = accountById(d, accountId)
+    if (a) legs.push({ debt: x, settle, date, accountId: a.id, amount: convert(d, x.amount, x.currency, a.currency), incoming })
+  }
+  leg(false, x.accountId, x.date, x.direction === "i_owe")
+  if (x.settled) leg(true, x.settledAccountId, x.settledDate ?? x.date, x.direction === "they_owe")
+  return legs
+}
+
+/** Marks a debt settled, moving the money through `accountId` when one is given. */
+export function settleDebt(d: Data, id: string, accountId?: string, date: string = today()): Data {
+  return { ...d, debts: d.debts.map((x) => (x.id === id ? { ...x, settled: true, settledAccountId: accountId || undefined, settledDate: date } : x)) }
+}
+
+export function reopenDebt(d: Data, id: string): Data {
+  return { ...d, debts: d.debts.map((x) => (x.id === id ? { ...x, settled: false, settledAccountId: undefined, settledDate: undefined } : x)) }
+}
+
+/** A row of the log: a transaction, or a debt leg that moved money on an account. */
+export type LogEntry = { kind: "tx"; id: string; date: string; tx: Transaction } | { kind: "debt"; id: string; date: string; leg: DebtLeg }
+
+/** Transactions and debt legs of a month, newest first. Debt legs sort after the transactions of their day. */
+export function monthLog(d: Data, month: string): LogEntry[] {
+  const order = (e: LogEntry) => (e.kind === "tx" ? e.tx.createdAt : 0)
+  const entries: LogEntry[] = monthTransactions(d, month).map((tx) => ({ kind: "tx", id: tx.id, date: tx.date, tx }))
+  for (const x of d.debts)
+    for (const leg of debtLegs(d, x)) if (monthKey(leg.date) === month) entries.push({ kind: "debt", id: `${x.id}${leg.settle ? "+settled" : ""}`, date: leg.date, leg })
+  return entries.sort((a, b) => (a.date === b.date ? order(b) - order(a) : a.date < b.date ? 1 : -1))
 }
 
 /** Sum of all account balances in the main currency. */
@@ -165,6 +214,8 @@ export function deleteBlocker(d: Data, key: Coll, id: string): string | null {
   if (key === "accounts") {
     if (d.transactions.some((t) => t.accountId === id || t.toAccountId === id)) return "account has transactions"
     if (d.recurring.some((r) => r.accountId === id || r.toAccountId === id)) return "account is used by a repeat"
+    if (d.debts.some((x) => x.accountId === id || x.settledAccountId === id)) return "account is used by a debt"
+    if (d.recurringDebts.some((r) => r.accountId === id)) return "account is used by a repeating debt"
   }
   if (key === "categories") {
     if (d.transactions.some((t) => t.categoryId === id)) return "category has transactions"
@@ -231,7 +282,7 @@ export function materialiseRecurring(d: Data, upTo: string = today()): { data: D
     for (let i = 0; next <= upTo && i < 1000; i++) {
       const id = `${r.id}-${next}`
       if (!debts.some((x) => x.id === id)) {
-        debts.push({ id, personId: r.personId, direction: r.direction, amount: r.amount, currency: r.currency, note: r.note, date: next, settled: false, recurringId: r.id })
+        debts.push({ id, personId: r.personId, direction: r.direction, amount: r.amount, currency: r.currency, note: r.note, accountId: r.accountId, date: next, settled: false, recurringId: r.id })
         added++
       }
       next = nextOccurrence(next, r.freq, Math.max(1, r.interval), anchor)

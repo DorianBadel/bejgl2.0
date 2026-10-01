@@ -1,10 +1,10 @@
 import { useKeyboard } from "@opentui/react"
 import { useEffect, useState } from "react"
 import { dayLabel, monthKey, monthLabel, shiftMonth, today } from "../../core/dates"
-import { accountById, categoryById, deleteTransaction, monthTransactions, totalsOf } from "../../core/ledger"
+import { accountById, categoryById, deleteTransaction, monthLog, personById, totalsOf, type DebtLeg, type LogEntry } from "../../core/ledger"
 import { formatMinor, formatMoney } from "../../core/money"
 import type { Transaction } from "../../core/types"
-import { duplicateTxForm, editTxForm } from "../forms"
+import { debtForm, duplicateTxForm, editTxForm } from "../forms"
 import { editLine, lineOf } from "../lineEdit"
 import { useStore, useVimList } from "../store"
 import { C, fit, rfit, windowStart } from "../theme"
@@ -36,7 +36,36 @@ export function TxRow({ t, width, selected, showDate }: { t: Transaction; width:
   )
 }
 
-type Row = { header: string; total: number } | { tx: Transaction; index: number }
+/** A debt leg in the log: "Lent to Ana", "Ana paid back", "Borrowed from Ana", "Paid back Ana". */
+export function DebtRow({ leg, width, selected, showDate }: { leg: DebtLeg; width: number; selected: boolean; showDate?: boolean }) {
+  const { data } = useStore()
+  const x = leg.debt
+  const account = accountById(data, leg.accountId)
+  const name = personById(data, x.personId)?.name ?? "?"
+  const lent = x.direction === "they_owe"
+  const title = leg.settle ? (lent ? `${name} paid back` : `Paid back ${name}`) : lent ? `Lent to ${name}` : `Borrowed from ${name}`
+  const amount = (leg.incoming ? "+" : "−") + formatMoney(leg.amount, account?.currency ?? data.mainCurrency)
+  const dateW = showDate ? 7 : 0
+  const titleW = Math.min(18, Math.max(8, Math.floor((width - 20 - dateW) / 2)))
+  const noteW = Math.max(0, width - 4 - dateW - titleW - 15)
+  const note = [x.note, x.recurringId ? "↻" : "", width > 60 ? `· ${account?.name ?? ""}` : ""].filter(Boolean).join(" ")
+  return (
+    <text height={1} bg={selected ? C.sel : undefined} fg={C.text}>
+      <span fg={selected ? C.accent : C.bg}>{selected ? "▌" : " "}</span>
+      {showDate ? <span fg={C.faint}>{fit(leg.date.slice(8) + "." + leg.date.slice(5, 7), dateW)}</span> : null}
+      <span fg={C.transfer}>{"⇆ "}</span>
+      {fit(title, titleW)}
+      <span fg={C.dim}>{fit(note, noteW)}</span>
+      <span fg={leg.incoming ? C.income : C.expense}>{rfit(amount, 15)}</span>
+    </text>
+  )
+}
+
+export function LogRow({ entry, width, selected, showDate }: { entry: LogEntry; width: number; selected: boolean; showDate?: boolean }) {
+  return entry.kind === "tx" ? <TxRow t={entry.tx} width={width} selected={selected} showDate={showDate} /> : <DebtRow leg={entry.leg} width={width} selected={selected} showDate={showDate} />
+}
+
+type Row = { header: string; total: number } | { entry: LogEntry; index: number }
 
 export function Transactions({ active, width, height }: TabProps) {
   const store = useStore()
@@ -48,25 +77,39 @@ export function Transactions({ active, width, height }: TabProps) {
   const setQuery = (text: string) => setSearch(lineOf(text))
 
   const q = query.toLowerCase()
-  const list = monthTransactions(data, month).filter((t) => {
+  const list = monthLog(data, month).filter((e) => {
     if (!q) return true
-    const hay = [t.note, categoryById(data, t.categoryId)?.name, accountById(data, t.accountId)?.name, accountById(data, t.toAccountId)?.name].join(" ").toLowerCase()
-    return hay.includes(q)
+    const hay =
+      e.kind === "tx"
+        ? [e.tx.note, categoryById(data, e.tx.categoryId)?.name, accountById(data, e.tx.accountId)?.name, accountById(data, e.tx.toAccountId)?.name]
+        : [e.leg.debt.note, personById(data, e.leg.debt.personId)?.name, accountById(data, e.leg.accountId)?.name, "debt"]
+    return hay.join(" ").toLowerCase().includes(q)
   })
 
   const [index] = useVimList({
     active: active && !searching,
     count: list.length,
     page: Math.floor(height / 2),
-    onDelete: (i) => store.commit((d) => deleteTransaction(d, list[i]!.id), "deleted · u to undo"),
+    onDelete: (i) => {
+      const e = list[i]!
+      if (e.kind === "debt") return store.toast("debts are deleted on the people tab · x there reopens one", "warn")
+      store.commit((d) => deleteTransaction(d, e.id), "deleted · u to undo")
+    },
     onKey: (ch, key, i) => {
       if (ch === "h" || key.name === "left") return setMonth((m) => shiftMonth(m, -1))
       if (ch === "l" || key.name === "right") return setMonth((m) => shiftMonth(m, 1))
       if (ch === "T") return setMonth(monthKey(today()))
       if (ch === "/") return setSearching(true)
       if (key.name === "escape" && query) return setQuery("")
-      const t = list[i]
-      if (!t) return
+      const e = list[i]
+      if (!e) return
+      if (e.kind === "debt") {
+        const person = personById(data, e.leg.debt.personId)
+        if ((ch === "e" || key.name === "return") && person) return store.openForm(debtForm(store, person, e.leg.debt))
+        if (ch === "y") return store.toast("debts repeat from the people tab · o there", "warn")
+        return
+      }
+      const t = e.tx
       // a correction is derived from a balance, so there is nothing sensible to edit
       if (t.adjustment && (ch === "e" || ch === "y" || key.name === "return")) return store.toast("corrections can't be edited · dd, then c on accounts", "warn")
       if (ch === "e" || key.name === "return") return store.openForm(editTxForm(store, t))
@@ -93,15 +136,19 @@ export function Transactions({ active, width, height }: TabProps) {
 
   const rows: Row[] = []
   let selectedRow = 0
-  list.forEach((tx, i) => {
+  list.forEach((entry, i) => {
     const prev = list[i - 1]
-    if (!prev || prev.date !== tx.date) rows.push({ header: tx.date, total: 0 })
+    if (!prev || prev.date !== entry.date) rows.push({ header: entry.date, total: 0 })
     if (i === index) selectedRow = rows.length
-    rows.push({ tx, index: i })
+    rows.push({ entry, index: i })
   })
 
-  // header totals follow the filter, so "/" shows what the visible rows add up to, in the main currency
-  const totals = totalsOf(data, list)
+  // header totals follow the filter, so "/" shows what the visible rows add up to, in the main currency;
+  // debt legs are loans, not income or spending, so they stay out
+  const totals = totalsOf(
+    data,
+    list.flatMap((e) => (e.kind === "tx" ? [e.tx] : [])),
+  )
   const w = Math.min(width - 2, 96)
   const bodyH = Math.max(1, height - 3)
   const start = windowStart(rows.length, selectedRow, bodyH)
@@ -132,7 +179,7 @@ export function Transactions({ active, width, height }: TabProps) {
             {" " + dayLabel(r.header)}
           </text>
         ) : (
-          <TxRow key={r.tx.id} t={r.tx} width={w} selected={active && r.index === index} />
+          <LogRow key={r.entry.id} entry={r.entry} width={w} selected={active && r.index === index} />
         ),
       )}
     </box>

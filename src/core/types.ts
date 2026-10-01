@@ -70,7 +70,16 @@ export interface Debt {
   currency: Currency
   note: string
   date: string
+  /**
+   * Account the money moved through when the debt arose: paid from it when they owe you,
+   * received into it when you owe them. Absent means nowhere, the balance is untouched.
+   */
+  accountId?: string
   settled: boolean
+  /** Account the money moved through on settling: received into it when they owed you, paid from it when you owed them. */
+  settledAccountId?: string
+  /** YYYY-MM-DD of the settlement; older data has none, and the debt's own date stands in */
+  settledDate?: string
   /** booked by a repeating debt */
   recurringId?: string
 }
@@ -83,6 +92,8 @@ export interface RecurringDebt {
   amount: number
   currency: Currency
   note: string
+  /** copied onto every booked debt, see Debt.accountId */
+  accountId?: string
   freq: Freq
   interval: number
   startDate: string

@@ -1,8 +1,8 @@
 import { useState } from "react"
 import { dayLabel } from "../../core/dates"
-import { personBalance, remove, upsert } from "../../core/ledger"
+import { accountById, personBalance, remove, reopenDebt } from "../../core/ledger"
 import { formatMoney } from "../../core/money"
-import { cadence, debtForm, personForm } from "../forms"
+import { cadence, debtForm, personForm, settleForm } from "../forms"
 import { useStore, useVimList } from "../store"
 import { C, fit, rfit, windowStart } from "../theme"
 import type { TabProps } from "./Home"
@@ -55,7 +55,8 @@ export function People({ active, width, height }: TabProps) {
       const debt = debts[i - rules.length]
       if (!debt) return
       if (ch === "e" || key.name === "return") return store.openForm(debtForm(store, person, debt))
-      if (ch === "x") store.commit((d) => upsert(d, "debts", { ...debt, settled: !debt.settled }), debt.settled ? "reopened" : "settled ✓")
+      // settling asks where the money went; reopening just undoes that
+      if (ch === "x") return debt.settled ? store.commit((d) => reopenDebt(d, debt.id), "reopened") : store.openForm(settleForm(store, person, debt))
     },
   })
 
@@ -117,11 +118,13 @@ export function People({ active, width, height }: TabProps) {
         const i = Math.max(0, dStart - rules.length) + n + rules.length
         const on = active && pane === "debts" && i === dIndex
         const tone = x.settled ? C.faint : x.direction === "they_owe" ? C.income : C.expense
+        // which accounts the money moved through: "Bank", "Bank → Cash", or "→ Cash"
+        const via = [accountById(data, x.accountId)?.name, x.settled && x.settledAccountId ? `→ ${accountById(data, x.settledAccountId)?.name ?? "?"}` : ""].filter(Boolean).join(" ")
         return (
           <text key={x.id} height={1} bg={on ? C.sel : undefined} fg={x.settled ? C.faint : C.text}>
             <span fg={on ? C.accent : C.bg}>{on ? "▌" : " "}</span>
             <span fg={tone}>{x.settled ? "✓ " : x.direction === "they_owe" ? "← " : "→ "}</span>
-            {fit((x.note || (x.direction === "they_owe" ? "owes you" : "you owe")) + (x.recurringId ? " ↻" : ""), rightW - 32)}
+            {fit((x.note || (x.direction === "they_owe" ? "owes you" : "you owe")) + (x.recurringId ? " ↻" : "") + (via ? ` · ${via}` : ""), rightW - 32)}
             <span fg={C.faint}>{fit(dayLabel(x.date), 13)}</span>
             <span fg={tone}>{rfit(formatMoney(x.amount, x.currency), 14)}</span>
           </text>
