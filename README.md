@@ -93,7 +93,7 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 | `S` | sync now |
 | `l` `h` `j` `k` `T` | home: trends chart, back to overview, older/newer month, this month |
 | `h` `l` `T` | log: previous, next, current month |
-| `/` `y` | log: find, same transaction again today |
+| `/` `y` `p` | log: find, same transaction again today, next to review |
 | `o` `l` `h` `x` | people: add debt, open debts, back, settle |
 | `c` | accounts: correct a balance |
 | `r` `R` | accounts: set a rate, fetch ECB rates |
@@ -101,6 +101,57 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 
 In forms: `⏎` next field then save, `tab`/`⇧tab` move, `^s` save now, `esc` cancel, typing filters lists and `↑↓` or
 `^n ^p` choose.
+
+## Logging from notifications
+
+An expense can be logged without opening the app, so that an automation can do it when a payment notification
+arrives:
+
+```
+bejgl add 120,50 NOK Visa Rema 1000        # amount, then optionally currency, account, note
+bejgl add 89                               # the amount alone is enough
+bejgl add -i 2400 -a Bank -n pay           # money in; -c currency, -d YYYY-MM-DD; flags win over position
+```
+
+Amounts are read the way notifications print them: `120,50`, `1 234.50`, `1.234,50`, `kr 89`. The currency may be
+a code or a symbol, and `kr` is taken as whatever kroner your accounts use. The account is matched loosely by name
+(`dnb` finds "DnB Visa"); when it is missing or matches nothing, the entry goes to the account you last used in
+that currency, or the one you used last at all. Anything that could not be matched is kept and shown so you can
+fix it.
+
+What comes in this way is marked `◌ To review` in the log, counted on the home tab, and otherwise counts like any
+expense. `p` on the log jumps to the next one. `e` opens it on the category: category, Enter, note, Enter, and it
+is an ordinary transaction. Saving any edit clears the mark. Delete one with `dd` like anything else.
+
+### Charges in another currency
+
+A card in euro charged 600 kr is logged with the amount in kroner and the account in euro, by `bejgl add` or in the
+expense form via the **Currency** field (`tab` reaches it). The account loses the converted amount at the stored
+rate, or what the statement shows when you type it into **Debited**. The log shows both: `600.00 kr` beside
+`−51.72 €`. Editing keeps both.
+
+### How it gets in
+
+`bejgl add` drops the entry into `~/.bejgl/inbox/`. If the app is open it books it within a couple of seconds and
+says so; if not, the command books it itself, syncs when sync is on, and the app finds it already there. Booking is
+idempotent, so nothing is ever logged twice. An entry that cannot be read is set aside as `.bad` in the inbox.
+
+### From MacroDroid, through Termux
+
+MacroDroid cannot run Bun itself, but the [Termux:Tasker](https://f-droid.org/packages/com.termux.tasker/) plugin
+runs a script inside Termux, and MacroDroid can call Tasker plugins.
+
+1. Install Termux:Tasker (from F-Droid, same source as Termux). `sh scripts/termux-setup.sh` installs
+   `~/.termux/tasker/bejgl-add.sh` and enables `allow-external-apps` in `~/.termux/termux.properties`; restart
+   Termux once after the first time.
+2. In MacroDroid: trigger **Notification Received** for your bank app; extract the amount, currency and account
+   into variables with **Text Manipulation** or a regex; then the action **Locale/Tasker Plugin → Termux:Tasker**
+   with executable `bejgl-add.sh` and arguments
+   `{lv=amount} {lv=currency} {lv=account} {lv=note}`, *Run in background* on. Pass `""` for anything you
+   could not extract, or leave the variable empty.
+3. Pay for something.
+
+If the repository is not at `~/bejgl2.0`, set `BEJGL_DIR` in `~/.termux/tasker/bejgl-add.sh`.
 
 ## Trends
 
@@ -146,7 +197,8 @@ the pane you ask for is off screen. A terminal only one pane wide, such as a pho
 
 ## Data
 
-Everything lives in one JSON file, `~/.bejgl/data.json`. Set `BEJGL_DATA` to keep it elsewhere.
+Everything lives in one JSON file, `~/.bejgl/data.json`. Set `BEJGL_DATA` to keep it elsewhere. Beside it sit
+`inbox/` (entries from `bejgl add` waiting to be booked) and `app.lock` (present while the app is open).
 
 Amounts are stored as integer minor units. Writes are atomic (write, then rename), and each launch leaves a `.bak` copy
 of the last file that loaded cleanly. To share it between devices, see *Sync between devices* below.

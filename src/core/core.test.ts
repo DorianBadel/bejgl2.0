@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { addMonths, nextOccurrence, parseDate } from "./dates"
-import { accountBalance, addTransaction, correctBalance, monthLog, monthTotals, totalsOf, deleteBlocker, emptyData, materialiseRecurring, netWorth, personBalance, remove, reopenDebt, settleDebt, upsert } from "./ledger"
-import { convert, formatMinor, parseAmount, parseBalance } from "./money"
-import type { Data } from "./types"
+import { accountBalance, addTransaction, correctBalance, monthLog, monthTotals, totalsOf, deleteBlocker, emptyData, ingest, materialiseRecurring, netWorth, pendingCount, personBalance, remove, reopenDebt, settleDebt, updateTransaction, upsert } from "./ledger"
+import { convert, formatMinor, parseAmount, parseBalance, parseLooseAmount, recogniseCurrency } from "./money"
+import type { Data, IntakeEntry } from "./types"
 
 function fixture(): Data {
   let d = emptyData()
@@ -205,4 +205,88 @@ test("parseDate shortcuts", () => {
   expect(parseDate("2025-12-24", base)).toBe("2025-12-24")
   expect(parseDate("31.2", base)).toBeNull()
   expect(parseDate("nope", base)).toBeNull()
+})
+
+test("parseLooseAmount reads amounts the way notifications print them", () => {
+  expect(parseLooseAmount("120,50")).toBe(120_50)
+  expect(parseLooseAmount("1 234.50")).toBe(1234_50)
+  expect(parseLooseAmount("1.234,50")).toBe(1234_50)
+  expect(parseLooseAmount("1,234.50")).toBe(1234_50)
+  expect(parseLooseAmount("1.234")).toBe(1234_00)
+  expect(parseLooseAmount("kr 89")).toBe(89_00)
+  expect(parseLooseAmount("-12.00 €")).toBe(12_00)
+  expect(parseLooseAmount("12.5")).toBe(12_50)
+  expect(parseLooseAmount("")).toBeNull()
+  expect(parseLooseAmount("abc")).toBeNull()
+})
+
+test("recogniseCurrency reads codes and symbols, settling kr by what is in use", () => {
+  expect(recogniseCurrency("NOK")).toBe("NOK")
+  expect(recogniseCurrency(" eur ")).toBe("EUR")
+  expect(recogniseCurrency("€")).toBe("EUR")
+  expect(recogniseCurrency("kr")).toBe("NOK")
+  expect(recogniseCurrency("kr", ["EUR", "SEK"])).toBe("SEK")
+  expect(recogniseCurrency("")).toBeUndefined()
+  expect(recogniseCurrency("kroner")).toBeUndefined()
+})
+
+const entry = (over: Partial<IntakeEntry> & { amount: string }): IntakeEntry => ({ id: `in-${over.amount}-${over.account ?? ""}-${over.currency ?? ""}`, at: "2026-09-20T10:00:00Z", ...over })
+
+test("ingest books a pending expense on the named account, in its currency", () => {
+  let d = fixture()
+  d = ingest(d, entry({ amount: "120,50", currency: "NOK", account: "norge", note: "Rema" }), "2026-09-20")
+  const t = d.transactions[0]!
+  expect(t).toMatchObject({ type: "expense", amount: 120_50, accountId: "nok", note: "Rema", pending: true, date: "2026-09-20" })
+  expect(t.original).toBeUndefined()
+  expect(t.intake).toBeUndefined()
+  expect(t.createdAt).toBe(Date.parse("2026-09-20T10:00:00Z"))
+  expect(pendingCount(d)).toBe(1)
+  // the same entry again is a no-op, so the app and the command line can both try
+  expect(ingest(d, entry({ amount: "120,50", currency: "NOK", account: "norge", note: "Rema" }))).toBe(d)
+})
+
+test("ingest converts a charge in another currency and keeps what was charged", () => {
+  let d = fixture()
+  d = ingest(d, entry({ amount: "600", currency: "kr", account: "Bank" }))
+  expect(d.transactions[0]).toMatchObject({ accountId: "eur", amount: 60_00, original: { amount: 600_00, currency: "NOK" }, pending: true })
+  expect(accountBalance(d, "eur")).toBe(40_00)
+  // editing clears the pending mark; an original in the account's own currency is dropped
+  d = updateTransaction(d, d.transactions[0]!.id, { type: "expense", date: "2026-09-20", amount: 61_00, accountId: "eur", categoryId: "food", note: "", original: { amount: 600_00, currency: "NOK" } })
+  expect(d.transactions[0]!.pending).toBeUndefined()
+  expect(d.transactions[0]!.amount).toBe(61_00)
+  d = updateTransaction(d, d.transactions[0]!.id, { type: "expense", date: "2026-09-20", amount: 61_00, accountId: "eur", categoryId: "food", note: "", original: { amount: 61_00, currency: "EUR" } })
+  expect(d.transactions[0]!.original).toBeUndefined()
+})
+
+test("ingest falls back by currency, then by last use, and remembers what it could not match", () => {
+  let d = fixture()
+  d = addTransaction(d, { type: "expense", date: "2026-09-01", amount: 1_00, accountId: "nok", note: "" })
+  // only the currency: the account in that currency
+  d = ingest(d, entry({ amount: "50", currency: "EUR" }))
+  expect(d.transactions.at(-1)).toMatchObject({ accountId: "eur", amount: 50_00 })
+  // nothing but the amount: the account used last
+  d = ingest(d, entry({ amount: "7" }))
+  expect(d.transactions.at(-1)).toMatchObject({ accountId: "nok", amount: 7_00, intake: undefined })
+  // an unknown account name and currency are kept for the review; the amount stays as typed
+  d = ingest(d, entry({ amount: "9", currency: "XYZ", account: "Visa" }))
+  expect(d.transactions.at(-1)).toMatchObject({ accountId: "nok", amount: 9_00, intake: { account: "Visa", currency: "XYZ" } })
+  expect(d.transactions.at(-1)!.original).toBeUndefined()
+  // income, and a date of its own
+  d = ingest(d, entry({ amount: "100", income: true, date: "2026-08-02", account: "ban" }))
+  expect(d.transactions.at(-1)).toMatchObject({ type: "income", accountId: "eur", date: "2026-08-02" })
+  expect(() => ingest(d, entry({ amount: "lots" }))).toThrow("amount")
+  expect(() => ingest(emptyData(), entry({ amount: "1" }))).toThrow("no accounts")
+})
+
+test("ingest reads a currency printed inside the amount when none was sent separately", () => {
+  let d = fixture()
+  d = ingest(d, entry({ amount: "kr 600", account: "Bank" }))
+  expect(d.transactions.at(-1)).toMatchObject({ accountId: "eur", amount: 60_00, original: { amount: 600_00, currency: "NOK" } })
+  d = ingest(d, entry({ amount: "600 NOK", account: "Bank", id: "x1" }))
+  expect(d.transactions.at(-1)!.original).toEqual({ amount: 600_00, currency: "NOK" })
+  d = ingest(d, entry({ amount: "12.00 €", account: "Bank", id: "x2" }))
+  expect(d.transactions.at(-1)).toMatchObject({ amount: 12_00, original: undefined })
+  // a separate currency wins over what the amount says
+  d = ingest(d, entry({ amount: "kr 100", currency: "EUR", account: "Bank", id: "x3" }))
+  expect(d.transactions.at(-1)).toMatchObject({ amount: 100_00, original: undefined })
 })

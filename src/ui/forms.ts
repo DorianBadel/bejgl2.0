@@ -18,27 +18,57 @@ const currencyOf = (d: Data, id?: string) => accountById(d, id)?.currency ?? d.m
 
 const TYPE_ACCENT: Record<TxType, string> = { expense: C.expense, income: C.income, transfer: C.transfer }
 
-/** Expense / income. Flow: amount ⏎ category ⏎ note ⏎ — account and date default to last used / today. */
+/**
+ * Expense / income. Flow: amount ⏎ category ⏎ note ⏎ — account and date default to last used / today.
+ * Currency defaults to the account's; pick another (600 kr on a EUR card) and the account loses the
+ * converted amount, or what the statement says when typed into the field that then appears.
+ * A pending transaction (booked from a notification) opens on the category, since that is what it lacks.
+ */
 export function txForm(store: Store, type: "expense" | "income", existing?: Transaction, template?: Transaction): FormSpec {
   const d = store.data
   const from = existing ?? template
   const accounts = recentFirst(d.accounts, d, (t) => (t.type === type ? t.accountId : undefined))
   const categories = recentFirst(d.categories.filter((c) => c.kind === type), d, (t) => t.categoryId)
+  const charged = (v: Record<string, string>) => v.currency || currencyOf(d, v.account)
+  const foreign = (v: Record<string, string>) => charged(v) !== currencyOf(d, v.account)
+  const review = !!existing?.pending
+  const unmatched = (what: string | undefined) => (what ? `"${what}" not found` : "")
   return {
-    title: `${existing ? "edit" : "new"} ${type}`,
+    title: `${review ? "review" : existing ? "edit" : "new"} ${type}`,
     accent: TYPE_ACCENT[type],
     quick: 2,
+    focus: review ? 1 : undefined,
     fields: [
-      { key: "amount", label: "Amount", type: "amount", initial: from ? minorToInput(from.amount) : "", suffix: (v) => symbol(currencyOf(d, v.account)) },
+      { key: "amount", label: "Amount", type: "amount", initial: from ? minorToInput(from.original?.amount ?? from.amount) : "", suffix: (v) => symbol(charged(v)) },
       { key: "category", label: "Category", type: "pick", options: categoryOptions(categories), initial: from?.categoryId },
       { key: "note", label: "Note", type: "text", optional: true, initial: from?.note },
       { key: "date", label: "Date", type: "date", initial: existing?.date ?? (template ? "" : (store.dateHint.current ?? "")) },
-      { key: "account", label: "Account", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId },
+      { key: "account", label: "Account", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId, suffix: () => unmatched(existing?.intake?.account) },
+      {
+        // the account's own currency comes first, so an untouched pick follows the account
+        key: "currency", label: "Currency", type: "pick", initial: from?.original?.currency,
+        options: (v) => [currencyOf(d, v.account), ...CURRENCIES.filter((c) => c !== currencyOf(d, v.account))].map((c) => ({ value: c, label: c, hint: c === currencyOf(d, v.account) ? "account's own" : symbol(c) })),
+        suffix: () => unmatched(existing?.intake?.currency),
+      },
+      {
+        key: "debited", label: type === "expense" ? "Debited" : "Credited", type: "amount", optional: true,
+        initial: from?.original ? minorToInput(from.amount) : "",
+        placeholder: "auto from rate",
+        hidden: (v) => !foreign(v),
+        suffix: (v) => {
+          const paid = parseAmount(v.amount ?? "")
+          return paid && !v.debited ? `≈ ${formatMoney(convert(d, paid, charged(v), currencyOf(d, v.account)), currencyOf(d, v.account))}` : symbol(currencyOf(d, v.account))
+        },
+      },
     ],
     onSubmit: (v) => {
-      const draft = { type, amount: parseAmount(v.amount!)!, categoryId: v.category, note: v.note!.trim(), accountId: v.account!, date: v.date!, recurringId: existing?.recurringId }
-      const label = `${type === "expense" ? "−" : "+"}${formatMoney(draft.amount, currencyOf(d, draft.accountId))}`
-      store.commit((x) => (existing ? updateTransaction(x, existing.id, draft) : addTransaction(x, draft)), `${label} ${existing ? "updated" : "saved"}`)
+      const paid = parseAmount(v.amount!)!
+      const cur = currencyOf(d, v.account)
+      const amount = !foreign(v) ? paid : v.debited ? parseAmount(v.debited)! : convert(d, paid, charged(v), cur)
+      const original = foreign(v) ? { amount: paid, currency: charged(v) } : undefined
+      const draft = { type, amount, original, categoryId: v.category, note: v.note!.trim(), accountId: v.account!, date: v.date!, recurringId: existing?.recurringId }
+      const label = `${type === "expense" ? "−" : "+"}${formatMoney(amount, cur)}`
+      store.commit((x) => (existing ? updateTransaction(x, existing.id, draft) : addTransaction(x, draft)), `${label} ${review ? "reviewed" : existing ? "updated" : "saved"}`)
     },
   }
 }

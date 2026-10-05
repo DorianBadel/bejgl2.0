@@ -17,7 +17,7 @@ import { firstVisible, flow, tile } from "./tiling"
 // minW: the narrowest a pane stays readable, border included. Wider terminals tile several panes.
 const TABS = [
   { name: "home", view: Home, minW: 52, hints: "l trends · h overview · j/k month · T now" },
-  { name: "log", view: Transactions, minW: 56, hints: "h/l month · / find · e edit · y again · dd del" },
+  { name: "log", view: Transactions, minW: 56, hints: "h/l month · / find · p review · e edit · y again · dd del" },
   { name: "accounts", view: Accounts, minW: 52, hints: "n new · e edit · c correct balance · r rate · R fetch" },
   { name: "categories", view: Categories, minW: 36, hints: "n new · e edit · dd del" },
   { name: "repeats", view: Repeats, minW: 60, hints: "n new · e edit · dd del" },
@@ -34,7 +34,7 @@ const HELP: [string, string][] = [
   ["S", "sync now"],
   ["h l", "prev · next month (log)"],
   ["l  h  j k", "trends · overview · month (home)"],
-  ["/  y", "find · same again today (log)"],
+  ["/  y  p", "find · same again today · next to review (log)"],
   ["o  x", "add debt · settle (people)"],
   ["c", "correct a balance (accounts)"],
   ["r  R", "set · fetch rates (accounts)"],

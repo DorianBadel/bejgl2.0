@@ -37,7 +37,33 @@ export interface Transaction {
   recurringId?: string
   /** balance correction: moves the account balance but is not counted as income or spending */
   adjustment?: boolean
+  /**
+   * Charged in another currency than the account's, e.g. 600 kr on a EUR card. What was actually
+   * paid; `amount` is what the account lost or gained, converted at the stored rate or taken from the statement.
+   */
+  original?: { amount: number; currency: Currency }
+  /** Booked from outside the app (a payment notification) and not looked at yet: see ledger.ingest. */
+  pending?: boolean
+  /** What the automation sent that could not be matched, kept until reviewed so the guess can be seen and fixed. */
+  intake?: { account?: string; currency?: string }
   createdAt: number
+}
+
+/** What arrives from outside the app: only the amount is needed, the rest is matched as well as it can be. */
+export interface IntakeEntry {
+  id: string
+  /** as extracted from the notification: "120,50", "1 234.50", "kr 89" */
+  amount: string
+  /** code or symbol: "NOK", "kr", "€" */
+  currency?: string
+  /** account name, matched loosely */
+  account?: string
+  note?: string
+  income?: boolean
+  /** YYYY-MM-DD; today when absent */
+  date?: string
+  /** when it was sent, ISO timestamp */
+  at: string
 }
 
 export interface Recurring {

@@ -2,6 +2,7 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import type { KeyEvent } from "@opentui/core"
 import { useReducer, useRef } from "react"
 import { dayLabel, addDays, parseDate, today } from "../core/dates"
+import { looseMatch } from "../core/ledger"
 import { parseAmount } from "../core/money"
 import { editLine, lineOf, viewLine, type Line } from "./lineEdit"
 import { charOf } from "./store"
@@ -48,22 +49,11 @@ interface PickState {
   hi: number
 }
 
-function matches(label: string, query: string): boolean {
-  // subsequence match, so "gro" and "grc" both find Groceries
-  const l = label.toLowerCase()
-  let i = 0
-  for (const ch of query.toLowerCase()) {
-    i = l.indexOf(ch, i)
-    if (i < 0) return false
-    i++
-  }
-  return true
-}
-
 function rank(options: Option[], query: string): Option[] {
   if (!query) return options
   const q = query.toLowerCase()
-  const hit = options.filter((o) => matches(o.label, q))
+  // subsequence match, so "gro" and "grc" both find Groceries
+  const hit = options.filter((o) => looseMatch(o.label, q))
   const score = (o: Option) => (o.label.toLowerCase().startsWith(q) ? 0 : o.label.toLowerCase().includes(q) ? 1 : 2)
   return hit.sort((a, b) => score(a) - score(b))
 }

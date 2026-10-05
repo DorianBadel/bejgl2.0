@@ -1,6 +1,7 @@
 import type { KeyEvent } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
+import { ingestInbox, readInbox } from "../core/inbox"
 import { merge3, sameData } from "../core/merge"
 import { save } from "../core/storage"
 import { syncOnce, type SyncConfig } from "../core/sync"
@@ -106,6 +107,25 @@ export function useStoreState(initial: Data, persist: boolean, syncConfig: SyncC
     },
     [persist, schedule],
   )
+
+  // Entries dropped into the inbox by `bejgl add` while the app is open are booked here, outside the
+  // undo history: undoing one would lose it, since its file is gone once it is booked.
+  useEffect(() => {
+    if (!persist) return
+    const id = setInterval(() => {
+      const files = readInbox()
+      if (!files.length) return
+      const res = ingestInbox(dataRef.current, files)
+      if (res.added) {
+        apply(res.data)
+        kickDonut()
+        toast(`${res.added} came in · p on the log to review`)
+      }
+      res.clear()
+      if (res.problems.length) toast(`could not book: ${res.problems[0]}`, "warn")
+    }, 2000)
+    return () => clearInterval(id)
+  }, [persist, apply, toast])
 
   const commit = useCallback(
     (fn: (d: Data) => Data, message?: string) => {
@@ -219,5 +239,7 @@ export function useVimList({ active, count, page = 8, onDelete, onKey }: ListKey
     onKey?.(ch, key, at)
   })
 
-  return [clamped, setIndex] as const
+  // a jump from outside (e.g. "next row to review") must land in the mirror too, or the next key acts on the old row
+  const jump = useCallback((to: number) => setIndex((live.current = Math.max(0, Math.min(count - 1, to)))), [count])
+  return [clamped, jump] as const
 }

@@ -1,7 +1,7 @@
 import { useKeyboard } from "@opentui/react"
 import { useEffect, useState } from "react"
 import { monthKey, monthLabel, monthRange, shiftMonth, today } from "../../core/dates"
-import { accountBalance, categorySpend, earliestMonth, monthLog, monthTotals, netWorth } from "../../core/ledger"
+import { accountBalance, categorySpend, earliestMonth, monthLog, monthTotals, netWorth, pendingCount } from "../../core/ledger"
 import { formatMinor, formatMoney, symbol, toMain } from "../../core/money"
 import { Donut } from "../Donut"
 import { charOf, useStore, useTween } from "../store"
@@ -66,8 +66,9 @@ function Overview({ visible, width, height }: { visible: boolean; width: number;
   const spend = categorySpend(data, month)
   const top = spend[0]?.total ?? 0
   const recent = monthLog(data, month)
-  // net worth 2 + gap + month 1 + gap + accounts header
-  const summaryH = 6 + data.accounts.length
+  const toReview = pendingCount(data)
+  // net worth 2 + gap + month 1 (+ review line) + gap + accounts header
+  const summaryH = 6 + data.accounts.length + (toReview ? 1 : 0)
   const wanted = (spend.length ? Math.min(spend.length, 5) + 2 : 0) + (recent.length ? Math.min(recent.length, 5) + 2 : 0)
 
   // The donut sits beside the summary when the pane can spare the columns (leaving 28 for the text),
@@ -101,6 +102,11 @@ function Overview({ visible, width, height }: { visible: boolean; width: number;
         {monthLabel(month).split(" ")[0]} <span fg={C.income}>+{formatMinor(income)}</span> <span fg={C.expense}>−{formatMinor(expense)}</span>{" "}
         {colW >= 44 ? <span fg={C.faint}>= {formatMinor(income - expense)}</span> : null}
       </text>
+      {toReview ? (
+        <text fg={C.warn} height={1}>
+          ◌ {toReview} to review <span fg={C.faint}>· 2 then p</span>
+        </text>
+      ) : null}
       <box height={1} />
       <text fg={C.dim}>accounts</text>
       {data.accounts.map((a) => {

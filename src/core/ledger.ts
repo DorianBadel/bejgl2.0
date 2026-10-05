@@ -1,7 +1,7 @@
 // Pure functions over Data: every mutation returns a new Data, which keeps undo trivial.
 import { monthKey, nextOccurrence, fromISO, today } from "./dates"
-import { convert, toMain } from "./money"
-import type { Account, Category, Data, Debt, Person, Recurring, RecurringDebt, Transaction, TxDraft } from "./types"
+import { convert, parseLooseAmount, recogniseCurrency, toMain } from "./money"
+import type { Account, Category, Currency, Data, Debt, IntakeEntry, Person, Recurring, RecurringDebt, Transaction, TxDraft } from "./types"
 
 export const PALETTE = ["#e8a87c", "#85c7a1", "#7fb3d5", "#d98cb3", "#c9b458", "#a79ce0", "#e07a6e", "#6fc5c0", "#b8b8a0", "#d4a05a"]
 
@@ -184,9 +184,12 @@ export function recentFirst<T extends { id: string }>(items: T[], d: Data, pick:
 
 // ── mutations ───────────────────────────────────────────────────────────────
 
-/** Fills in the received amount of a cross-currency transfer when not given. */
+/** Fills in the received amount of a cross-currency transfer when not given; drops an original amount in the account's own currency. */
 function normaliseTx<T extends TxDraft>(d: Data, t: T): T {
-  if (t.type !== "transfer") return { ...t, toAccountId: undefined, toAmount: undefined }
+  if (t.type !== "transfer") {
+    const original = t.original && t.original.currency !== accountById(d, t.accountId)?.currency ? t.original : undefined
+    return { ...t, toAccountId: undefined, toAmount: undefined, original }
+  }
   const from = accountById(d, t.accountId)
   const to = accountById(d, t.toAccountId)
   if (!from || !to) throw new Error("transfer needs two accounts")
@@ -200,9 +203,82 @@ export function addTransaction(d: Data, draft: TxDraft): Data {
   return { ...d, transactions: [...d.transactions, tx] }
 }
 
+/** Saving an edit also counts as reviewing: a pending transaction stops being one. */
 export function updateTransaction(d: Data, id: string, draft: TxDraft): Data {
-  return { ...d, transactions: d.transactions.map((t) => (t.id === id ? { ...t, ...normaliseTx(d, draft) } : t)) }
+  return {
+    ...d,
+    transactions: d.transactions.map((t) => {
+      if (t.id !== id) return t
+      const { pending: _p, intake: _i, ...kept } = t
+      return { ...kept, ...normaliseTx(d, draft) }
+    }),
+  }
 }
+
+// ── intake: transactions that arrive from outside the app ───────────────────
+
+/** "gro" matches "Groceries", "dnb" matches "DnB Visa": case-insensitive subsequence. */
+export function looseMatch(label: string, query: string): boolean {
+  const l = label.toLowerCase()
+  let i = 0
+  for (const ch of query.toLowerCase()) {
+    i = l.indexOf(ch, i)
+    if (i < 0) return false
+    i++
+  }
+  return true
+}
+
+/** The account a name points at: exact, then prefix, then containing, then subsequence. Undefined when nothing fits. */
+export function matchAccount(d: Data, name: string | undefined): Account | undefined {
+  const q = name?.trim().toLowerCase()
+  if (!q) return undefined
+  const by = (f: (n: string) => boolean) => d.accounts.find((a) => f(a.name.toLowerCase()))
+  return by((n) => n === q) ?? by((n) => n.startsWith(q)) ?? by((n) => n.includes(q)) ?? by((n) => looseMatch(n, q))
+}
+
+const knownCurrency = (d: Data, c: string | undefined): c is Currency => !!c && (c === d.mainCurrency || c in d.rates)
+
+/**
+ * Books an entry that came from outside the app, marked pending until it is edited in the app.
+ * The account is the one named, else the last one used in the entry's currency, else the last one used
+ * at all. Charged in another currency than that account's, the amount is converted at the stored rate and
+ * the charged amount kept as `original`. Whatever could not be matched is kept in `intake` for the review.
+ * Booking the same id twice is a no-op, so the app and the command line can both try.
+ */
+export function ingest(d: Data, e: IntakeEntry, fallbackDate: string = today()): Data {
+  if (d.transactions.some((t) => t.id === e.id)) return d
+  const amount = parseLooseAmount(e.amount)
+  if (amount === null) throw new Error(`cannot read the amount "${e.amount}"`)
+  if (!d.accounts.length) throw new Error("no accounts to book onto")
+  const type = e.income ? "income" : "expense"
+  const named = matchAccount(d, e.account)
+  const inUse = [...new Set([named?.currency, ...recentFirst(d.accounts, d, (t) => (t.type === type ? t.accountId : undefined)).map((a) => a.currency)])].filter((c): c is Currency => !!c)
+  // "kr 600" or "600 NOK" names the currency inside the amount when nothing separate was sent
+  const currencyText = e.currency?.trim() || e.amount.match(/€|\$|£|(?<![a-z])(?:kr\.?|[a-z]{3})(?![a-z])/i)?.[0]
+  const currency = recogniseCurrency(currencyText, inUse)
+  const currencyKnown = knownCurrency(d, currency)
+  const recent = recentFirst(d.accounts, d, (t) => (t.type === type ? t.accountId : undefined))
+  const account = named ?? (currencyKnown ? recent.find((a) => a.currency === currency) : undefined) ?? recent[0]!
+  const foreign = currencyKnown && currency !== account.currency
+  const intake = { ...(e.account && !named ? { account: e.account } : {}), ...(currencyText && !currencyKnown ? { currency: currencyText } : {}) }
+  const date = e.date && /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : fallbackDate
+  const tx: Transaction = {
+    id: e.id,
+    type,
+    date,
+    amount: foreign ? convert(d, amount, currency, account.currency) : amount,
+    accountId: account.id,
+    note: e.note?.trim() ?? "",
+    original: foreign ? { amount, currency } : undefined,
+    pending: true,
+    intake: Object.keys(intake).length ? intake : undefined,
+    createdAt: Date.parse(e.at) || Date.now(),
+  }
+  return { ...d, transactions: [...d.transactions, tx] }
+}
+
+export const pendingCount = (d: Data) => d.transactions.filter((t) => t.pending).length
 
 /** Books whatever difference brings the account to `newBalance` (minor units). */
 export function correctBalance(d: Data, accountId: string, newBalance: number, date: string = today()): Data {

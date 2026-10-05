@@ -23,6 +23,34 @@ export function parseAmount(input: string): number | null {
   return total > 0 ? total : null
 }
 
+/**
+ * Parses an amount as a notification might print it: "120,50", "1 234.50", "1.234,50", "kr 89", "-12.00 €".
+ * Letters, symbols and the sign are dropped; when both separators appear the last one is the decimal point.
+ */
+export function parseLooseAmount(input: string): number | null {
+  let s = input.replace(/[^\d.,]/g, "")
+  const dot = s.lastIndexOf(".")
+  const comma = s.lastIndexOf(",")
+  if (dot >= 0 && comma >= 0) s = dot > comma ? s.replace(/,/g, "") : s.replace(/\./g, "")
+  // a lone separator followed by exactly three digits is a thousands separator ("1.234", "1,234")
+  else if (/^\d{1,3}([.,]\d{3})+$/.test(s)) s = s.replace(/[.,]/g, "")
+  return parseAmount(s)
+}
+
+const BY_SYMBOL: Record<string, Currency[]> = { "€": ["EUR"], eur: ["EUR"], $: ["USD"], "£": ["GBP"], kr: ["NOK", "SEK", "DKK"], "kr.": ["DKK"], nok: ["NOK"], sek: ["SEK"], dkk: ["DKK"], usd: ["USD"], gbp: ["GBP"] }
+
+/**
+ * The currency a notification names, as a code: "NOK", "kr", "€". "kr" is ambiguous, so `preferred`
+ * (the account's currency, then those in use) settles it. Undefined when nothing is recognised.
+ */
+export function recogniseCurrency(text: string | undefined, preferred: Currency[] = []): Currency | undefined {
+  const s = text?.trim().toLowerCase()
+  if (!s) return undefined
+  const candidates = BY_SYMBOL[s] ?? (/^[a-z]{3}$/.test(s) ? [s.toUpperCase()] : [])
+  if (!candidates.length) return undefined
+  return preferred.find((c) => candidates.includes(c)) ?? candidates[0]
+}
+
 /** Parses a balance, which unlike an amount may be zero or negative: "1 234,50", "-89.7". Null when invalid. */
 export function parseBalance(input: string): number | null {
   const s = input.replace(/\s/g, "").replace(",", ".").replace("−", "-")

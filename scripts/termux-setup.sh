@@ -33,4 +33,16 @@ echo "installed $dest/libopentui.so (OpenTUI $built)"
 echo "installing dependencies…"
 bun install --backend=copyfile
 
+# For logging from notifications (README, "Logging from notifications"): the Termux:Tasker plugin
+# runs scripts out of ~/.termux/tasker, and Termux lets other apps run them only when told so.
+mkdir -p "$HOME/.termux/tasker"
+cp scripts/bejgl-add.sh "$HOME/.termux/tasker/bejgl-add.sh"
+chmod +x "$HOME/.termux/tasker/bejgl-add.sh"
+props="$HOME/.termux/termux.properties"
+if ! grep -qs '^allow-external-apps *= *true' "$props"; then
+  printf '\n# lets MacroDroid run ~/.termux/tasker/bejgl-add.sh (added by bejgl)\nallow-external-apps = true\n' >> "$props"
+  echo "enabled allow-external-apps in $props: restart Termux once for it to take"
+fi
+echo "installed ~/.termux/tasker/bejgl-add.sh for MacroDroid"
+
 echo "done.  bun start"

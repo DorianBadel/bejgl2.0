@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { createCliRenderer } from "@opentui/core"
 import { createRoot } from "@opentui/react"
+import { acquireLock, ingestInbox, releaseLock } from "./core/inbox"
 import { materialiseRecurring } from "./core/ledger"
 import { dataPath, load, save } from "./core/storage"
 import { readConfig } from "./core/sync"
@@ -22,7 +23,15 @@ try {
 }
 
 const due = materialiseRecurring(data)
-if (due.added) save(due.data)
+// whatever `bejgl add` left in the inbox while the app was closed
+const inbox = ingestInbox(due.data)
+if (due.added || inbox.added) save(inbox.data)
+inbox.clear()
+const notices = [due.added ? `${due.added} repeat${due.added > 1 ? "s" : ""} booked` : "", inbox.added ? `${inbox.added} to review · 2 then p` : ""].filter(Boolean)
+
+// tells `bejgl add` that this process has the data open, so it leaves the booking to it
+acquireLock()
+process.on("exit", releaseLock)
 
 const renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 30 }).catch((e) => {
   const lib = nativeLibOverride()
@@ -32,4 +41,4 @@ const renderer = await createCliRenderer({ exitOnCtrlC: false, targetFps: 30 }).
   if (lib) console.error("If symbols are missing, the library does not match the installed @opentui/core: rebuild it (see README, Devices).")
   process.exit(1)
 })
-createRoot(renderer).render(<App initial={due.data} sync={readConfig()} notice={due.added ? `${due.added} repeat${due.added > 1 ? "s" : ""} booked` : undefined} />)
+createRoot(renderer).render(<App initial={inbox.data} sync={readConfig()} notice={notices.length ? notices.join(" · ") : undefined} />)

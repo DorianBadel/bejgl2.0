@@ -2,7 +2,7 @@ import { testRender } from "@opentui/react/test-utils"
 import { expect, test } from "bun:test"
 import { act } from "react"
 import { today } from "../core/dates"
-import { addTransaction, seedData } from "../core/ledger"
+import { addTransaction, ingest, seedData } from "../core/ledger"
 import type { Data } from "../core/types"
 import { App } from "./App"
 
@@ -327,5 +327,80 @@ test("the trends chart takes a full row when panes are tiled", async () => {
   await keys.pressKey("h")
   const backLine = (await frame("tiled again")).split("\n").find((l) => l.includes("─ 1 home ─"))!
   expect(backLine).toContain("─ 2 log ─")
+  renderer.destroy()
+})
+
+test("an expense booked from a notification stands out, p finds it, and editing it reviews it", async () => {
+  let d = seedData()
+  // 600 kr charged on the EUR bank card, and one whose account name matched nothing
+  const now = Date.now()
+  d = ingest(d, { id: "in-1", amount: "600", currency: "kr", account: "Bank", note: "Rema", at: new Date(now - 1000).toISOString() })
+  d = ingest(d, { id: "in-2", amount: "7", account: "Visa", at: new Date(now).toISOString() })
+  const { keys, frame, renderer } = await boot(100, 30, d)
+  const home = await frame("home")
+  expect(home).toContain("2 to review")
+  await keys.pressKey("2")
+  const log = await frame("log")
+  expect(log).toContain("◌ To review")
+  expect(log).toContain("600.00 kr")
+  expect(log).toContain("−51.72 €")
+  expect(log).toContain('"Visa"?')
+  expect(log).toContain("2 to review")
+
+  // p lands on the first pending row, then wraps to the other
+  await keys.pressKey("p")
+  await keys.pressKey("e")
+  let form = await frame("review")
+  expect(form).toContain("review expense")
+  expect(form).toContain("▌Category")
+  expect(form).toContain("600.00")
+  await keys.pressEscape()
+  await keys.pressKey("p")
+  await keys.pressKey("e")
+  form = await frame("review the other")
+  expect(form).toContain('"Visa" not found')
+  await keys.pressEscape()
+
+  // category, enter, note, enter: reviewed
+  await keys.pressKey("p")
+  await keys.pressKey("e")
+  await keys.typeText("gro")
+  await keys.pressEnter()
+  await keys.pressEnter()
+  const after = await frame("reviewed")
+  expect(after).toContain("1 to review")
+  expect(after).toContain("Groceries")
+  expect(after).toContain("600.00 kr")
+  expect(after).toContain("−51.72 €")
+  await keys.pressKey("3")
+  // the bank lost the converted amount, in euro
+  expect(await frame("accounts")).toContain("-58.72 €")
+  renderer.destroy()
+})
+
+test("a charge in another currency than the account's converts at the rate, or takes the debited amount", async () => {
+  const { keys, frame, renderer, mockInput } = await boot(100, 30)
+  const tab = () => act(async () => void (mockInput.pressTab(), await Bun.sleep(5)))
+  await keys.pressKey("a")
+  await keys.typeText("600")
+  for (let i = 0; i < 5; i++) await tab() // category, note, date, account, currency
+  await keys.typeText("nok")
+  const form = await frame("foreign")
+  expect(form).toContain("600 kr")
+  expect(form).toContain("Debited")
+  expect(form).toContain("≈ 51.72 €")
+  await tab()
+  await keys.typeText("52")
+  await keys.pressKey("s", { ctrl: true })
+  await keys.pressKey("2")
+  const log = await frame("log")
+  expect(log).toContain("−52.00 €")
+  expect(log).toContain("600.00 kr")
+  // editing shows what was charged and what was debited
+  await keys.pressKey("e")
+  const edit = await frame("edit")
+  expect(edit).toContain("600.00 kr")
+  expect(edit).toContain("52.00")
+  await keys.pressEscape()
   renderer.destroy()
 })
