@@ -153,6 +153,23 @@ runs a script inside Termux, and MacroDroid can call Tasker plugins.
 
 If the repository is not at `~/bejgl2.0`, set `BEJGL_DIR` in `~/.termux/tasker/bejgl-add.sh`.
 
+## Reading from outside
+
+`bejgl summary` prints the state of things as one line of JSON, for widgets, launchers and other apps:
+
+```
+bejgl summary                 # this month, the 10 latest transactions
+bejgl summary -m 2026-10      # another month's totals
+bejgl summary -r 25           # more of the log
+```
+
+Per-account balances, net worth, the month's income and spending, top categories, what waits for review, open
+debts per person and the latest transactions — all computed by the same code the app uses. Amounts are integer
+minor units; `netWorth`, `income`, `expense`, `topCategories` and `people` are in `mainCurrency`, each entry in
+`recent` in its account's currency (with `original` beside it when the charge was in another). `inboxWaiting`
+counts entries dropped by `bejgl add` that no one has booked yet. It only reads, so it is always safe to call.
+See `docs/ANDROID_LAUNCHER_INTEGRATION.md` for calling it from another Android app through Termux.
+
 ## Trends
 
 `l` on the home tab slides from the overview to a chart of income and spending per month, in EUR, and `h` slides back.

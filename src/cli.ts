@@ -1,7 +1,8 @@
-// `bejgl sync …` and `bejgl add …` — things done without opening the app.
-import { copyFileSync, existsSync } from "node:fs"
-import { appRunning, dropIntake, ingestInbox } from "./core/inbox"
-import { accountById } from "./core/ledger"
+// `bejgl sync …`, `bejgl add …` and `bejgl summary` — things done without opening the app.
+import { copyFileSync, existsSync, readdirSync } from "node:fs"
+import { appRunning, dropIntake, inboxDir, ingestInbox } from "./core/inbox"
+import { monthKey, today } from "./core/dates"
+import { accountBalance, accountById, categorySpend, monthTotals, netWorth, pendingCount, personBalance } from "./core/ledger"
 import { CURRENCIES, formatMoney, parseLooseAmount } from "./core/money"
 import { readConfig, syncOnce, writeConfig } from "./core/sync"
 import { dataPath, load, save } from "./core/storage"
@@ -16,6 +17,10 @@ const HELP = `usage:
                            the entry waits in the app, marked ◌, until you review it (p on the log).
                            -i/--income for money in, -d/--date YYYY-MM-DD, -n/--note "…",
                            -c/--currency and -a/--account name them explicitly.
+  bejgl summary            print the state of things as JSON, for widgets and other apps:
+                           balances, net worth, this month's income and spending, what waits
+                           for review, open debts and the latest transactions. Amounts are
+                           integer minor units. -m/--month YYYY-MM, -r/--recent N (default 10).
   bejgl sync <git-url>     sync this device through a private git repository, e.g.
                            git@github.com:you/bejgl-data.git  or  https://github.com/you/bejgl-data.git
   bejgl sync               sync once now
@@ -25,6 +30,7 @@ const HELP = `usage:
 export async function runCli(args: string[]): Promise<boolean> {
   if (!args.length) return false
   if (args[0] === "add") return (await runAdd(args.slice(1)), true)
+  if (args[0] === "summary") return (runSummary(args.slice(1)), true)
   if (args[0] !== "sync") {
     console.log(HELP)
     return true
@@ -144,4 +150,119 @@ async function runAdd(args: string[]): Promise<void> {
   if (sync.status !== "synced") return console.error(`sync ${sync.status}: ${sync.message} (will go out next time)`)
   if (sync.pulled) save(sync.data)
   console.log("synced")
+}
+
+// ── summary: the state of things as one JSON blob, for widgets and other apps ──
+
+export interface Summary {
+  generatedAt: string
+  mainCurrency: string
+  /** sum of all balances, minor units of mainCurrency */
+  netWorth: number
+  accounts: { id: string; name: string; currency: string; balance: number }[]
+  /** YYYY-MM the totals below are for */
+  month: string
+  /** minor units of mainCurrency, transfers and corrections excluded */
+  income: number
+  expense: number
+  topCategories: { name: string; total: number }[]
+  /** booked from outside the app and not yet reviewed */
+  toReview: number
+  /** open debts, net per person in mainCurrency: positive means they owe you */
+  people: { name: string; balance: number }[]
+  recent: {
+    id: string
+    type: string
+    date: string
+    /** minor units in `currency` (the account's) */
+    amount: number
+    currency: string
+    account: string
+    category?: string
+    note: string
+    pending?: boolean
+    /** charged in another currency than the account's */
+    original?: { amount: number; currency: string }
+  }[]
+}
+
+/** Everything a widget needs, computed with the same functions the app uses. */
+export function buildSummary(d: Data, month: string = monthKey(today()), recent = 10): Summary {
+  const totals = monthTotals(d, month)
+  const categoryName = (id?: string) => d.categories.find((c) => c.id === id)?.name
+  return {
+    generatedAt: new Date().toISOString(),
+    mainCurrency: d.mainCurrency,
+    netWorth: netWorth(d),
+    accounts: d.accounts.map((a) => ({ id: a.id, name: a.name, currency: a.currency, balance: accountBalance(d, a.id) })),
+    month,
+    income: totals.income,
+    expense: totals.expense,
+    topCategories: categorySpend(d, month)
+      .slice(0, 5)
+      .map((c) => ({ name: c.category?.name ?? "Uncategorised", total: c.total })),
+    toReview: pendingCount(d),
+    people: d.people
+      .map((p) => ({ name: p.name, balance: personBalance(d, p.id) }))
+      .filter((p) => p.balance !== 0),
+    recent: [...d.transactions]
+      .sort((a, b) => (a.date === b.date ? b.createdAt - a.createdAt : a.date < b.date ? 1 : -1))
+      .slice(0, Math.max(0, recent))
+      .map((t) => {
+        const account = accountById(d, t.accountId)
+        return {
+          id: t.id,
+          type: t.adjustment ? "correction" : t.type,
+          date: t.date,
+          amount: t.amount,
+          currency: account?.currency ?? d.mainCurrency,
+          account: account?.name ?? "?",
+          category: categoryName(t.categoryId),
+          note: t.note,
+          pending: t.pending || undefined,
+          original: t.original,
+        }
+      }),
+  }
+}
+
+function runSummary(args: string[]): void {
+  let month: string | undefined
+  let recent = 10
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!
+    if (a === "-m" || a === "--month") month = args[++i]
+    else if (a === "-r" || a === "--recent") recent = Number(args[++i])
+    else {
+      console.error(`bejgl summary: unknown option ${a}\n\n${HELP}`)
+      process.exitCode = 2
+      return
+    }
+  }
+  if (month && !/^\d{4}-\d{2}$/.test(month)) {
+    console.error(`bejgl summary: month must be YYYY-MM, not "${month}"`)
+    process.exitCode = 2
+    return
+  }
+  if (!Number.isInteger(recent) || recent < 0) {
+    console.error(`bejgl summary: -r needs a number`)
+    process.exitCode = 2
+    return
+  }
+  let data: Data
+  try {
+    data = load()
+  } catch (e) {
+    console.error(`bejgl summary: cannot read ${dataPath()}: ${e instanceof Error ? e.message : e}`)
+    process.exitCode = 1
+    return
+  }
+  // entries dropped by `bejgl add` while the app was open and not yet booked; counted without touching them
+  let inboxWaiting = 0
+  try {
+    inboxWaiting = readdirSync(inboxDir()).filter((n) => n.endsWith(".json")).length
+  } catch {
+    // no inbox directory yet
+  }
+  console.log(JSON.stringify({ ...buildSummary(data, month, recent), inboxWaiting }))
 }
