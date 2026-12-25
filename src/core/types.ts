@@ -126,6 +126,31 @@ export interface RecurringDebt {
   nextDate: string
 }
 
+/** A name payment notifications use that is not an account's own, e.g. "Vipps" meaning the DnB account. */
+export interface AccountAlias {
+  id: string
+  /** matched without regard to case: the whole account text, or a word inside it */
+  name: string
+  accountId: string
+}
+
+/** Notification notes that contain `keyword` (any case) are filed under this category. */
+export interface MerchantRule {
+  id: string
+  keyword: string
+  categoryId: string
+  /** replaces the note, e.g. "EUROSPAR OSLO 1234" becomes "Eurospar" */
+  note?: string
+  /** book it as reviewed, rather than marked ◌ to review */
+  autoConfirm?: boolean
+}
+
+/** Notifications whose note or account text contains `keyword` (any case) are dropped, e.g. "reservert". */
+export interface IgnoreRule {
+  id: string
+  keyword: string
+}
+
 export interface Data {
   version: 1
   mainCurrency: Currency
@@ -139,6 +164,12 @@ export interface Data {
   people: Person[]
   debts: Debt[]
   recurringDebts: RecurringDebt[]
+  /** how payment notifications are read: see ledger.planIntake */
+  aliases: AccountAlias[]
+  merchants: MerchantRule[]
+  ignores: IgnoreRule[]
+  /** account new expenses and incomes start on; the one used last when absent */
+  defaultAccountId?: string
 }
 
 export type TxDraft = Omit<Transaction, "id" | "createdAt">

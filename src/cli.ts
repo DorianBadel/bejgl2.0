@@ -137,13 +137,14 @@ async function runAdd(args: string[]): Promise<void> {
   res.clear()
   for (const p of res.problems) console.error(`bejgl add: could not book ${p}`)
   const booked = res.data.transactions.find((t) => t.id === entry.id)
+  if (!booked && res.ignored) return console.log("ignored: an ignore rule in settings matched it")
   if (!booked) {
     process.exitCode = 1
     return
   }
   const account = accountById(res.data, booked.accountId)
   const charged = booked.original ? ` (${formatMoney(booked.original.amount, booked.original.currency)})` : ""
-  console.log(`${booked.type === "income" ? "+" : "−"}${formatMoney(booked.amount, account?.currency ?? res.data.mainCurrency)}${charged} on ${account?.name ?? "?"} · to review in the app`)
+  console.log(`${booked.type === "income" ? "+" : "−"}${formatMoney(booked.amount, account?.currency ?? res.data.mainCurrency)}${charged} on ${account?.name ?? "?"}${booked.pending ? " · to review in the app" : " · filed by a merchant rule"}`)
   const config = readConfig()
   if (!config) return
   const sync = await syncOnce(config, () => res.data)

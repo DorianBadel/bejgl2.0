@@ -75,3 +75,15 @@ test("the lock says whether the app has the data open, and a stale one does not 
   expect(appRunning()).toBe(false)
   rmSync(join(root, "app.lock"))
 })
+
+test("an entry an ignore rule matches books nothing, is counted, and its file goes", () => {
+  const d = { ...fixture(), ignores: [{ id: "i", keyword: "reservert" }] }
+  dropIntake({ amount: "50", note: "Reservert beløp" })
+  const kept = dropIntake({ amount: "9", note: "Rema" })
+  const res = ingestInbox(d)
+  expect(res.ignored).toBe(1)
+  expect(res.added).toBe(1)
+  expect(res.data.transactions.map((t) => t.id)).toEqual([kept.id])
+  res.clear()
+  expect(readInbox()).toEqual([])
+})

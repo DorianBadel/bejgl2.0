@@ -1,6 +1,9 @@
-import { PALETTE, accountBalance, accountById, addTransaction, correctBalance, materialiseRecurring, recentFirst, setRate, settleDebt, updateTransaction, upsert } from "../core/ledger"
-import { CURRENCIES, convert, formatMoney, minorToInput, parseAmount, parseBalance, symbol } from "../core/money"
-import type { Account, Category, Data, Debt, Freq, Person, Recurring, RecurringDebt, Transaction, TxType } from "../core/types"
+import {
+  PALETTE, accountBalance, accountById, addTransaction, categoryById, correctBalance, matchMerchant, materialiseRecurring, planIntake, recentFirst,
+  setMainCurrency, setRate, settleDebt, suggestKeyword, updateTransaction, upsert,
+} from "../core/ledger"
+import { CURRENCIES, convert, formatMoney, minorToInput, parseAmount, parseBalance, parseLooseAmount, symbol } from "../core/money"
+import type { Account, AccountAlias, Category, Data, Debt, Freq, IgnoreRule, MerchantRule, Person, Recurring, RecurringDebt, Transaction, TxType } from "../core/types"
 import type { FormSpec, Option } from "./Form"
 import type { Store } from "./store"
 import { C } from "./theme"
@@ -43,10 +46,11 @@ export function txForm(store: Store, type: "expense" | "income", existing?: Tran
       { key: "category", label: "Category", type: "pick", options: categoryOptions(categories), initial: from?.categoryId },
       { key: "note", label: "Note", type: "text", optional: true, initial: from?.note },
       { key: "date", label: "Date", type: "date", initial: existing?.date ?? (template ? "" : (store.dateHint.current ?? "")) },
-      { key: "account", label: "Account", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId, suffix: () => unmatched(existing?.intake?.account) },
+      { key: "account", label: "Account", type: "pick", options: accountOptions(d, accounts), initial: from?.accountId ?? accountById(d, d.defaultAccountId)?.id, suffix: () => unmatched(existing?.intake?.account) },
       {
-        // the account's own currency comes first, so an untouched pick follows the account
-        key: "currency", label: "Currency", type: "pick", initial: from?.original?.currency,
+        // The account's own currency comes first, so in a new entry an untouched pick follows the account.
+        // An existing one keeps what it was charged in, so moving 3 € from Wise to DnB stays 3 €.
+        key: "currency", label: "Currency", type: "pick", initial: from ? (from.original?.currency ?? currencyOf(d, from.accountId)) : undefined,
         options: (v) => [currencyOf(d, v.account), ...CURRENCIES.filter((c) => c !== currencyOf(d, v.account))].map((c) => ({ value: c, label: c, hint: c === currencyOf(d, v.account) ? "account's own" : symbol(c) })),
         suffix: () => unmatched(existing?.intake?.currency),
       },
@@ -68,7 +72,12 @@ export function txForm(store: Store, type: "expense" | "income", existing?: Tran
       const original = foreign(v) ? { amount: paid, currency: charged(v) } : undefined
       const draft = { type, amount, original, categoryId: v.category, note: v.note!.trim(), accountId: v.account!, date: v.date!, recurringId: existing?.recurringId }
       const label = `${type === "expense" ? "−" : "+"}${formatMoney(amount, cur)}`
-      store.commit((x) => (existing ? updateTransaction(x, existing.id, draft) : addTransaction(x, draft)), `${label} ${review ? "reviewed" : existing ? "updated" : "saved"}`)
+      const ok = store.commit((x) => (existing ? updateTransaction(x, existing.id, draft) : addTransaction(x, draft)), `${label} ${review ? "reviewed" : existing ? "updated" : "saved"}`)
+      // reviewing what no rule knew yet is the moment to teach it: "always file eurospar under Groceries?"
+      const raw = existing?.note || draft.note
+      if (ok && review && v.category && raw && !matchMerchant(d, raw, type) && suggestKeyword(raw)) {
+        store.openForm(merchantForm(store, undefined, { keyword: suggestKeyword(raw), categoryId: v.category, note: draft.note !== raw ? draft.note : undefined }))
+      }
     },
   }
 }
@@ -294,13 +303,14 @@ export function settleForm(store: Store, person: Person, debt: Debt): FormSpec {
   }
 }
 
-export function rateForm(store: Store): FormSpec {
+export function rateForm(store: Store, currency?: string): FormSpec {
   const d = store.data
   const others = CURRENCIES.filter((c) => c !== d.mainCurrency)
   return {
     title: "exchange rate",
+    focus: currency ? 1 : 0,
     fields: [
-      { key: "currency", label: `1 ${d.mainCurrency} in`, type: "pick", options: others.map((c) => ({ value: c, label: c, hint: String(d.rates[c] ?? "—") })), initial: "NOK" },
+      { key: "currency", label: `1 ${d.mainCurrency} in`, type: "pick", options: others.map((c) => ({ value: c, label: c, hint: d.rates[c] ? String(Number(d.rates[c].toPrecision(6))) : "—" })), initial: currency ?? (d.mainCurrency === "NOK" ? "EUR" : "NOK") },
       { key: "rate", label: "Rate", type: "number", placeholder: "e.g. 11.6", suffix: (v) => `${v.currency} per ${d.mainCurrency}` },
     ],
     onSubmit: (v) => {
@@ -341,5 +351,159 @@ export function correctionForm(store: Store, account?: Account): FormSpec {
       if (diff === 0) return "balance already matches"
       store.commit((x) => correctBalance(x, v.account!, real, v.date), `corrected by ${diff > 0 ? "+" : "−"}${formatMoney(Math.abs(diff), cur)}`)
     },
+  }
+}
+
+/** Pulls ECB reference rates. Purely optional: rates can always be typed in with `r`. */
+export async function fetchRates(store: Store) {
+  const main = store.data.mainCurrency
+  const wanted = CURRENCIES.filter((c) => c !== main)
+  store.toast("fetching rates…")
+  try {
+    const res = await fetch(`https://api.frankfurter.app/latest?from=${main}&to=${wanted.join(",")}`, { signal: AbortSignal.timeout(8000) })
+    const body = (await res.json()) as { rates?: Record<string, number> }
+    if (!body.rates) throw new Error("no rates in response")
+    store.commit((d): Data => (d.mainCurrency === main ? { ...d, rates: { ...d.rates, ...body.rates }, ratesUpdated: new Date().toISOString().slice(0, 10) } : d), "rates updated")
+  } catch {
+    store.toast("could not fetch rates · set one with r", "warn")
+  }
+}
+
+// ── settings ────────────────────────────────────────────────────────────────
+
+/** "Vipps" in a notification means the DnB account. */
+export function aliasForm(store: Store, existing?: AccountAlias): FormSpec {
+  const d = store.data
+  return {
+    title: existing ? "edit notification name" : "new notification name",
+    fields: [
+      { key: "name", label: "Name", type: "text", initial: existing?.name, placeholder: "as the notification says it, e.g. Vipps" },
+      { key: "account", label: "Means", type: "pick", options: accountOptions(d), initial: existing?.accountId },
+    ],
+    onSubmit: (v) => {
+      const name = v.name!.trim()
+      if (d.aliases.some((x) => x.id !== existing?.id && x.name.trim().toLowerCase() === name.toLowerCase())) return `"${name}" already has an account`
+      store.commit((x) => upsert(x, "aliases", { id: existing?.id, name, accountId: v.account! }), `${name} → ${accountById(d, v.account)?.name}`)
+    },
+  }
+}
+
+/** A note containing the keyword gets the category; also how a review teaches the app a merchant. */
+export function merchantForm(store: Store, existing?: MerchantRule, prefill?: Partial<MerchantRule>): FormSpec {
+  const d = store.data
+  const from = existing ?? prefill
+  const categories = [...d.categories.filter((c) => c.kind === "expense"), ...d.categories.filter((c) => c.kind === "income")]
+  return {
+    title: existing ? "edit merchant rule" : prefill ? "remember this merchant? · esc skips" : "new merchant rule",
+    quick: prefill && !existing ? 0 : undefined,
+    fields: [
+      { key: "keyword", label: "Note has", type: "text", initial: from?.keyword, placeholder: "e.g. eurospar", suffix: () => "any case" },
+      { key: "category", label: "Category", type: "pick", initial: from?.categoryId, options: categories.map((c) => ({ value: c.id, label: c.name, color: c.color, hint: c.kind === "income" ? "income" : "" })) },
+      { key: "note", label: "Note becomes", type: "text", optional: true, initial: from?.note, placeholder: "keep as it came" },
+      { key: "confirm", label: "Then", type: "pick", initial: from?.autoConfirm ? "yes" : "no", options: [{ value: "no", label: "mark ◌ to review" }, { value: "yes", label: "book as reviewed" }] },
+    ],
+    onSubmit: (v) => {
+      const keyword = v.keyword!.trim()
+      if (d.merchants.some((m) => m.id !== existing?.id && m.keyword.trim().toLowerCase() === keyword.toLowerCase())) return `there is a rule for "${keyword}" already`
+      const note = v.note!.trim()
+      const rule = { id: existing?.id, keyword, categoryId: v.category!, ...(note ? { note } : {}), ...(v.confirm === "yes" ? { autoConfirm: true } : {}) }
+      // upsert merges fields, so dropping the optional ones takes a full replacement
+      store.commit(
+        (x) => (existing ? { ...x, merchants: x.merchants.map((m) => (m.id === existing.id ? { ...rule, id: existing.id } : m)) } : upsert(x, "merchants", rule)),
+        `"${keyword}" → ${categoryById(d, v.category)?.name}`,
+      )
+    },
+  }
+}
+
+export function ignoreForm(store: Store, existing?: IgnoreRule): FormSpec {
+  return {
+    title: existing ? "edit ignore rule" : "ignore notifications that say",
+    fields: [{ key: "keyword", label: "Keyword", type: "text", initial: existing?.keyword, placeholder: "e.g. reservert, refund", suffix: () => "note or account" }],
+    onSubmit: (v) => {
+      const keyword = v.keyword!.trim()
+      store.commit((x) => upsert(x, "ignores", { id: existing?.id, keyword }), `ignoring "${keyword}"`)
+    },
+  }
+}
+
+export function mainCurrencyForm(store: Store): FormSpec {
+  const d = store.data
+  const known = [d.mainCurrency, ...CURRENCIES.filter((c) => c !== d.mainCurrency && d.rates[c])]
+  return {
+    title: "show totals in",
+    fields: [{ key: "currency", label: "Currency", type: "pick", initial: d.mainCurrency, options: known.map((c) => ({ value: c, label: c, hint: c === d.mainCurrency ? "now" : `1 ${d.mainCurrency} = ${Number(d.rates[c]!.toPrecision(6))} ${c}` })) }],
+    onSubmit: (v) => {
+      store.commit((x) => setMainCurrency(x, v.currency!), `totals in ${v.currency} · rates restated`)
+    },
+  }
+}
+
+const LAST_USED = "last-used"
+
+export function defaultAccountForm(store: Store): FormSpec {
+  const d = store.data
+  return {
+    title: "new entries start on",
+    fields: [{ key: "account", label: "Account", type: "pick", initial: accountById(d, d.defaultAccountId)?.id ?? LAST_USED, options: [{ value: LAST_USED, label: "the one used last", color: C.faint }, ...accountOptions(d)] }],
+    onSubmit: (v) => {
+      const id = v.account === LAST_USED ? undefined : v.account
+      store.commit((x) => ({ ...x, defaultAccountId: id }), id ? `new entries start on ${accountById(d, id)?.name}` : "new entries start on the one used last")
+    },
+  }
+}
+
+export function syncForm(store: Store): FormSpec {
+  return {
+    title: "sync this device through",
+    fields: [{ key: "url", label: "Repository", type: "text", optional: true, initial: store.sync.config?.url ?? "", placeholder: "git@github.com:you/bejgl-data.git" }],
+    preview: (v) => [
+      { text: v.url!.trim() ? "the first round must succeed, or nothing changes" : "empty turns sync off here; the data stays", color: C.faint },
+      { text: "this device's data is merged in; a copy stays as .before-sync", color: C.faint },
+    ],
+    onSubmit: (v) => {
+      const url = v.url!.trim() || null
+      if (url === (store.sync.config?.url ?? null)) return
+      void store.sync.connect(url)
+    },
+  }
+}
+
+/** Type what a notification would send and see what the rules make of it; nothing is booked. */
+export function intakeTestForm(store: Store): FormSpec {
+  const d = store.data
+  return {
+    title: "test a notification · nothing is booked",
+    quick: 99,
+    fields: [
+      { key: "amount", label: "Amount", type: "text", placeholder: "120,50 · kr 89 · 3 €" },
+      { key: "currency", label: "Currency", type: "text", optional: true, placeholder: "NOK · kr · €" },
+      { key: "account", label: "Account", type: "text", optional: true, placeholder: "Vipps · DnB Visa" },
+      { key: "note", label: "Note", type: "text", optional: true, placeholder: "EUROSPAR OSLO 1234" },
+      { key: "type", label: "Money", type: "pick", initial: "out", options: [{ value: "out", label: "out (expense)", color: C.expense }, { value: "in", label: "in (income)", color: C.income }] },
+    ],
+    preview: (v) => {
+      if (!v.amount!.trim()) return [{ text: "type an amount to see what happens", color: C.faint }]
+      if (parseLooseAmount(v.amount!) === null) return [{ text: `cannot read the amount "${v.amount}"`, color: C.warn }]
+      let plan
+      try {
+        plan = planIntake(d, { id: "test", at: new Date().toISOString(), amount: v.amount!, currency: v.currency, account: v.account, note: v.note, income: v.type === "in" })
+      } catch (e) {
+        return [{ text: e instanceof Error ? e.message : String(e), color: C.warn }]
+      }
+      if (plan.ignored) return [{ text: `ignored: says "${plan.ignored.keyword}"`, color: C.warn }]
+      const { tx, alias, merchant } = plan
+      const account = accountById(d, tx.accountId)!
+      const how = alias ? `name "${alias.name}"` : tx.intake?.account ? `"${tx.intake.account}" unknown, used last` : v.account!.trim() ? "matched by name" : "used last"
+      const category = categoryById(d, tx.categoryId)
+      return [
+        { text: `account   ${account.name}  · ${how}`, color: C.text },
+        { text: `amount    ${tx.type === "income" ? "+" : "−"}${formatMoney(tx.amount, account.currency)}${tx.original ? `  · ${formatMoney(tx.original.amount, tx.original.currency)} charged` : ""}${tx.intake?.currency ? `  · "${tx.intake.currency}" unknown` : ""}`, color: C.text },
+        { text: `category  ${category ? `${category.name}  · "${merchant!.keyword}"` : "none matched"}`, color: category?.color ?? C.faint },
+        ...(merchant?.note ? [{ text: `note      ${tx.note}`, color: C.text }] : []),
+        { text: tx.pending ? "◌ waits for review" : "✓ booked as reviewed", color: tx.pending ? C.warn : C.income },
+      ]
+    },
+    onSubmit: () => {},
   }
 }

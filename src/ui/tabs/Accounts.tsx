@@ -1,25 +1,9 @@
 import { accountBalance, netWorth, remove } from "../../core/ledger"
-import { CURRENCIES, formatMoney, toMain } from "../../core/money"
-import type { Data } from "../../core/types"
-import { accountForm, correctionForm, rateForm } from "../forms"
-import { useStore, useVimList, type Store } from "../store"
+import { formatMoney, toMain } from "../../core/money"
+import { accountForm, correctionForm, fetchRates, rateForm } from "../forms"
+import { useStore, useVimList } from "../store"
 import { C, fit, rfit } from "../theme"
 import type { TabProps } from "./Home"
-
-/** Pulls ECB reference rates. Purely optional: rates can always be typed in with `r`. */
-async function fetchRates(store: Store) {
-  const main = store.data.mainCurrency
-  const wanted = CURRENCIES.filter((c) => c !== main)
-  store.toast("fetching rates…")
-  try {
-    const res = await fetch(`https://api.frankfurter.app/latest?from=${main}&to=${wanted.join(",")}`, { signal: AbortSignal.timeout(8000) })
-    const body = (await res.json()) as { rates?: Record<string, number> }
-    if (!body.rates) throw new Error("no rates in response")
-    store.commit((d): Data => ({ ...d, rates: { ...d.rates, ...body.rates }, ratesUpdated: new Date().toISOString().slice(0, 10) }), "rates updated")
-  } catch {
-    store.toast("could not fetch rates · set one with r", "warn")
-  }
-}
 
 export function Accounts({ active, width }: TabProps) {
   const store = useStore()
@@ -74,7 +58,7 @@ export function Accounts({ active, width }: TabProps) {
         {" rates  "}
         {(used.length ? used : ["NOK"]).map((c) => (
           <span key={c} fg={C.text}>
-            1 {main} = {data.rates[c] ?? "?"} {c}
+            1 {main} = {data.rates[c] ? Number(data.rates[c].toPrecision(6)) : "?"} {c}
             {"   "}
           </span>
         ))}

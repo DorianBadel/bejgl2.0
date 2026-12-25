@@ -1,7 +1,7 @@
 // Pure functions over Data: every mutation returns a new Data, which keeps undo trivial.
 import { monthKey, nextOccurrence, fromISO, today } from "./dates"
 import { convert, parseLooseAmount, recogniseCurrency, toMain } from "./money"
-import type { Account, Category, Currency, Data, Debt, IntakeEntry, Person, Recurring, RecurringDebt, Transaction, TxDraft } from "./types"
+import type { Account, AccountAlias, Category, Currency, Data, Debt, IgnoreRule, IntakeEntry, MerchantRule, Person, Recurring, RecurringDebt, Transaction, TxDraft } from "./types"
 
 export const PALETTE = ["#e8a87c", "#85c7a1", "#7fb3d5", "#d98cb3", "#c9b458", "#a79ce0", "#e07a6e", "#6fc5c0", "#b8b8a0", "#d4a05a"]
 
@@ -21,6 +21,9 @@ export function emptyData(): Data {
     people: [],
     debts: [],
     recurringDebts: [],
+    aliases: [],
+    merchants: [],
+    ignores: [],
   }
 }
 
@@ -239,43 +242,98 @@ export function matchAccount(d: Data, name: string | undefined): Account | undef
 
 const knownCurrency = (d: Data, c: string | undefined): c is Currency => !!c && (c === d.mainCurrency || c in d.rates)
 
+const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+
+/** The alias a notification's account text stands for: the whole text, else a word of it ("Vipps *1234"). */
+export function matchAlias(d: Data, name: string | undefined): AccountAlias | undefined {
+  const q = name?.trim().toLowerCase()
+  if (!q) return undefined
+  const live = (d.aliases ?? []).filter((x) => accountById(d, x.accountId) && x.name.trim())
+  const hit = live.find((x) => x.name.trim().toLowerCase() === q)
+  if (hit) return hit
+  const ws = words(q).join(" ")
+  return live.find((x) => ` ${ws} `.includes(` ${words(x.name).join(" ")} `))
+}
+
+/** The merchant rule a note falls under: the longest keyword it contains wins, so "eurospar" beats "spar". */
+export function matchMerchant(d: Data, note: string | undefined, kind: Category["kind"]): MerchantRule | undefined {
+  const n = note?.toLowerCase()
+  if (!n) return undefined
+  return (d.merchants ?? [])
+    .filter((m) => m.keyword.trim() && n.includes(m.keyword.trim().toLowerCase()) && categoryById(d, m.categoryId)?.kind === kind)
+    .sort((a, b) => b.keyword.trim().length - a.keyword.trim().length)[0]
+}
+
+/** The ignore rule that drops a notification: its keyword appears in the note or the account text. */
+export function matchIgnore(d: Data, e: Pick<IntakeEntry, "note" | "account">): IgnoreRule | undefined {
+  const hay = `${e.note ?? ""}\n${e.account ?? ""}`.toLowerCase()
+  return (d.ignores ?? []).find((x) => x.keyword.trim() && hay.includes(x.keyword.trim().toLowerCase()))
+}
+
+/** A keyword to remember a merchant by, from a note like "EUROSPAR OSLO 1234": its first real word. */
+export function suggestKeyword(note: string): string {
+  return words(note).find((w) => w.length > 2 && !/^\d+$/.test(w)) ?? words(note)[0] ?? ""
+}
+
+/** What an incoming entry becomes, and which rules decided it. */
+export type IntakePlan = { ignored: IgnoreRule } | { ignored?: undefined; tx: Transaction; alias?: AccountAlias; merchant?: MerchantRule }
+
 /**
- * Books an entry that came from outside the app, marked pending until it is edited in the app.
- * The account is the one named, else the last one used in the entry's currency, else the last one used
- * at all. Charged in another currency than that account's, the amount is converted at the stored rate and
- * the charged amount kept as `original`. Whatever could not be matched is kept in `intake` for the review.
- * Booking the same id twice is a no-op, so the app and the command line can both try.
+ * Reads an entry that came from outside the app. An ignore rule drops it. The account is an alias's,
+ * else the one named, else the last one used in the entry's currency, else the last one used at all.
+ * Charged in another currency than that account's, the amount is converted at the stored rate and the
+ * charged amount kept as `original`. A merchant rule matching the note sets the category (and may tidy
+ * the note, and book it as reviewed); otherwise it is marked pending. Whatever could not be matched is
+ * kept in `intake` for the review.
  */
-export function ingest(d: Data, e: IntakeEntry, fallbackDate: string = today()): Data {
-  if (d.transactions.some((t) => t.id === e.id)) return d
+export function planIntake(d: Data, e: IntakeEntry, fallbackDate: string = today()): IntakePlan {
+  const ignored = matchIgnore(d, e)
+  if (ignored) return { ignored }
   const amount = parseLooseAmount(e.amount)
   if (amount === null) throw new Error(`cannot read the amount "${e.amount}"`)
   if (!d.accounts.length) throw new Error("no accounts to book onto")
   const type = e.income ? "income" : "expense"
-  const named = matchAccount(d, e.account)
-  const inUse = [...new Set([named?.currency, ...recentFirst(d.accounts, d, (t) => (t.type === type ? t.accountId : undefined)).map((a) => a.currency)])].filter((c): c is Currency => !!c)
+  const alias = matchAlias(d, e.account)
+  const named = alias ? accountById(d, alias.accountId) : matchAccount(d, e.account)
+  const recent = recentFirst(d.accounts, d, (t) => (t.type === type ? t.accountId : undefined))
+  const inUse = [...new Set([named?.currency, ...recent.map((a) => a.currency)])].filter((c): c is Currency => !!c)
   // "kr 600" or "600 NOK" names the currency inside the amount when nothing separate was sent
   const currencyText = e.currency?.trim() || e.amount.match(/€|\$|£|(?<![a-z])(?:kr\.?|[a-z]{3})(?![a-z])/i)?.[0]
   const currency = recogniseCurrency(currencyText, inUse)
   const currencyKnown = knownCurrency(d, currency)
-  const recent = recentFirst(d.accounts, d, (t) => (t.type === type ? t.accountId : undefined))
   const account = named ?? (currencyKnown ? recent.find((a) => a.currency === currency) : undefined) ?? recent[0]!
   const foreign = currencyKnown && currency !== account.currency
   const intake = { ...(e.account && !named ? { account: e.account } : {}), ...(currencyText && !currencyKnown ? { currency: currencyText } : {}) }
   const date = e.date && /^\d{4}-\d{2}-\d{2}$/.test(e.date) ? e.date : fallbackDate
+  const note = e.note?.trim() ?? ""
+  const merchant = matchMerchant(d, note, type)
+  // a rule only confirms what it fully settled: an unmatched account or currency still wants a look
+  const confirmed = !!merchant?.autoConfirm && !Object.keys(intake).length
   const tx: Transaction = {
     id: e.id,
     type,
     date,
     amount: foreign ? convert(d, amount, currency, account.currency) : amount,
     accountId: account.id,
-    note: e.note?.trim() ?? "",
+    categoryId: merchant?.categoryId,
+    note: merchant?.note?.trim() || note,
     original: foreign ? { amount, currency } : undefined,
-    pending: true,
+    pending: confirmed ? undefined : true,
     intake: Object.keys(intake).length ? intake : undefined,
     createdAt: Date.parse(e.at) || Date.now(),
   }
-  return { ...d, transactions: [...d.transactions, tx] }
+  return { tx, alias, merchant }
+}
+
+/**
+ * Books an entry that came from outside the app, as `planIntake` reads it. Booking the same id twice
+ * is a no-op, so the app and the command line can both try; an ignored entry books nothing.
+ */
+export function ingest(d: Data, e: IntakeEntry, fallbackDate: string = today()): Data {
+  if (d.transactions.some((t) => t.id === e.id)) return d
+  const plan = planIntake(d, e, fallbackDate)
+  if (plan.ignored) return d
+  return { ...d, transactions: [...d.transactions, plan.tx] }
 }
 
 export const pendingCount = (d: Data) => d.transactions.filter((t) => t.pending).length
@@ -293,7 +351,7 @@ export function deleteTransaction(d: Data, id: string): Data {
   return { ...d, transactions: d.transactions.filter((t) => t.id !== id) }
 }
 
-type Coll = "accounts" | "categories" | "recurring" | "people" | "debts" | "recurringDebts"
+type Coll = "accounts" | "categories" | "recurring" | "people" | "debts" | "recurringDebts" | "aliases" | "merchants" | "ignores"
 type Item<K extends Coll> = Data[K][number]
 
 export function upsert<K extends Coll>(d: Data, key: K, item: Omit<Item<K>, "id"> & { id?: string }): Data {
@@ -311,10 +369,12 @@ export function deleteBlocker(d: Data, key: Coll, id: string): string | null {
     if (d.recurring.some((r) => r.accountId === id || r.toAccountId === id)) return "account is used by a repeat"
     if (d.debts.some((x) => x.accountId === id || x.settledAccountId === id)) return "account is used by a debt"
     if (d.recurringDebts.some((r) => r.accountId === id)) return "account is used by a repeating debt"
+    if ((d.aliases ?? []).some((x) => x.accountId === id)) return "account has notification names · see settings"
   }
   if (key === "categories") {
     if (d.transactions.some((t) => t.categoryId === id)) return "category has transactions"
     if (d.recurring.some((r) => r.categoryId === id)) return "category is used by a repeat"
+    if ((d.merchants ?? []).some((m) => m.categoryId === id)) return "category is used by a merchant rule · see settings"
   }
   return null
 }
@@ -323,6 +383,7 @@ export function remove(d: Data, key: Coll, id: string): Data {
   const blocker = deleteBlocker(d, key, id)
   if (blocker) throw new Error(blocker)
   const next = { ...d, [key]: (d[key] as { id: string }[]).filter((x) => x.id !== id) } as Data
+  if (key === "accounts" && next.defaultAccountId === id) next.defaultAccountId = undefined
   if (key === "people") {
     next.debts = next.debts.filter((x) => x.personId !== id)
     next.recurringDebts = next.recurringDebts.filter((x) => x.personId !== id)
@@ -333,6 +394,22 @@ export function remove(d: Data, key: Coll, id: string): Data {
 export function setRate(d: Data, currency: string, rate: number): Data {
   return { ...d, rates: { ...d.rates, [currency]: rate }, ratesUpdated: today() }
 }
+
+/**
+ * Makes `currency` the one totals are shown in. Rates are stored per 1 main currency, so they are
+ * all restated against the new one; nothing else changes, since amounts live in their accounts' currencies.
+ */
+export function setMainCurrency(d: Data, currency: Currency): Data {
+  if (currency === d.mainCurrency) return d
+  const per = d.rates[currency]
+  if (!per) throw new Error(`set a rate for ${currency} first`)
+  const rates: Record<Currency, number> = { [d.mainCurrency]: precise(1 / per) }
+  for (const [c, r] of Object.entries(d.rates)) if (c !== currency) rates[c] = precise(r / per)
+  return { ...d, mainCurrency: currency, rates }
+}
+
+/** Ten significant digits: enough that converting back and forth lands on the same cent, without float noise. */
+const precise = (n: number) => Number(n.toPrecision(10))
 
 // ── recurring ───────────────────────────────────────────────────────────────
 
@@ -387,4 +464,4 @@ export function materialiseRecurring(d: Data, upTo: string = today()): { data: D
   return { data: { ...data, recurring, debts, recurringDebts }, added }
 }
 
-export type { Account, Category, Data, Debt, Person, Recurring, RecurringDebt, Transaction }
+export type { Account, AccountAlias, Category, Data, Debt, IgnoreRule, MerchantRule, Person, Recurring, RecurringDebt, Transaction }

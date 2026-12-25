@@ -10,6 +10,7 @@ import { Categories } from "./tabs/Categories"
 import { Home } from "./tabs/Home"
 import { People } from "./tabs/People"
 import { Repeats } from "./tabs/Repeats"
+import { Settings } from "./tabs/Settings"
 import { Transactions } from "./tabs/Transactions"
 import { C, fit } from "./theme"
 import { firstVisible, flow, tile } from "./tiling"
@@ -22,11 +23,12 @@ const TABS = [
   { name: "categories", view: Categories, minW: 36, hints: "n new · e edit · dd del" },
   { name: "repeats", view: Repeats, minW: 60, hints: "n new · e edit · dd del" },
   { name: "people", view: People, minW: 44, hints: "n person · o debt · l open · h back · x settle · dd del" },
+  { name: "settings", view: Settings, minW: 52, hints: "e edit · n new · dd del · T test a notification · R fetch rates" },
 ]
 
 const HELP: [string, string][] = [
   ["a  i  t", "add expense · income · transfer"],
-  ["1-6  tab", "switch tab"],
+  ["1-7  tab", "switch tab"],
   ["j k  gg G", "move · top · bottom"],
   ["^d ^u", "half page down · up"],
   ["n  e  dd", "new · edit · delete"],
@@ -38,6 +40,7 @@ const HELP: [string, string][] = [
   ["o  x", "add debt · settle (people)"],
   ["c", "correct a balance (accounts)"],
   ["r  R", "set · fetch rates (accounts)"],
+  ["T", "test a notification (settings)"],
   ["", ""],
   ["in forms", ""],
   ["⏎", "next field, then save"],
@@ -55,7 +58,10 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
   const { width, height } = useTerminalDimensions()
   const state = useStoreState(initial, persist, persist ? sync : null)
   const [tab, setTab] = useState(0)
-  const [form, setForm] = useState<FormSpec | null>(null)
+  // each form opened gets a fresh id, so one opened from another's submit starts clean and is not closed by it
+  const [form, setFormState] = useState<{ spec: FormSpec; id: number } | null>(null)
+  const formId = useRef(0)
+  const setForm = (spec: FormSpec | null) => setFormState(spec ? { spec, id: ++formId.current } : null)
   const [help, setHelp] = useState(false)
   const [capture, setCapture] = useState(false)
   const dateHint = useRef<string | undefined>(undefined)
@@ -65,7 +71,7 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
 
   const store: Store = useMemo(
     () => ({ data: state.data, commit: state.commit, undo: state.undo, redo: state.redo, toast: state.toast, sync: state.sync, openForm: setForm, dateHint, setCapture, modal: !!form || help || capture }),
-    [state.data, state.commit, state.undo, state.redo, state.toast, state.sync.status, form, help, capture],
+    [state.data, state.commit, state.undo, state.redo, state.toast, state.sync.status, state.sync.config, form, help, capture],
   )
 
   useEffect(() => {
@@ -77,7 +83,7 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
   const quit = async () => {
     if (quitting.current) return renderer.destroy()
     quitting.current = true
-    if (state.sync.dirty()) {
+    if (state.sync.dirty() && state.sync.config?.auto !== false) {
       state.toast("syncing before quit… (q again to skip)")
       await Promise.race([state.sync.now(), Bun.sleep(8000)])
     }
@@ -90,7 +96,7 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
     if (form || capture) return
     const ch = charOf(key)
     if (ch === "q") return void quit()
-    if (ch === "S") return sync ? void state.sync.now() : state.toast("sync is off · bun start sync <git-url>", "warn")
+    if (ch === "S") return state.sync.config ? void state.sync.now() : state.toast("sync is off · set it up on the settings tab (7)", "warn")
     if (ch === "?") return setHelp(true)
     if (ch === "a") return setForm(txForm(store, "expense"))
     if (ch === "i") return setForm(txForm(store, "income"))
@@ -158,7 +164,7 @@ export function App({ initial, persist = true, notice, sync = null }: { initial:
           })}
         </box>
         <Footer toast={state.toastState} hints={TABS[tab]!.hints} width={width} />
-        {form ? <Form spec={form} onClose={() => setForm(null)} /> : null}
+        {form ? <Form key={form.id} spec={form.spec} onClose={() => setFormState((f) => (f?.id === form.id ? null : f))} /> : null}
         {help ? <Help width={width} height={height} /> : null}
       </box>
     </StoreContext.Provider>

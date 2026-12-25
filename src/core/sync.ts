@@ -11,6 +11,8 @@ import type { Data } from "./types"
 
 export interface SyncConfig {
   url: string
+  /** false: sync only when asked (S), not at start, after changes or on quit. Default on. */
+  auto?: boolean
 }
 
 export type SyncResult =

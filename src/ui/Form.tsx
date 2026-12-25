@@ -40,6 +40,8 @@ export interface FormSpec {
   quick?: number
   /** index of the field that starts focused */
   focus?: number
+  /** Lines shown under the fields, worked out from the values as they are typed. */
+  preview?: (v: Values) => { text: string; color?: string }[]
   /** Return a string to reject with that message. */
   onSubmit: (v: Values) => string | void
 }
@@ -47,6 +49,12 @@ export interface FormSpec {
 interface PickState {
   query: string
   hi: number
+  /**
+   * The value picked, kept so that the pick stays on it when the options above change and reorder,
+   * e.g. the currency when the account changes. Undefined while untouched with no initial: the pick
+   * then follows the first option.
+   */
+  chosen?: string
 }
 
 function rank(options: Option[], query: string): Option[] {
@@ -101,8 +109,16 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
         const all = typeof f.options === "function" ? f.options(values) : (f.options ?? [])
         const p = s.picks[f.key]!
         options = rank(all, p.query)
-        if (p.hi < 0) p.hi = Math.max(0, options.findIndex((o) => o.value === f.initial))
+        if (p.hi < 0) {
+          const at = options.findIndex((o) => o.value === f.initial)
+          p.hi = Math.max(0, at)
+          if (at >= 0) p.chosen = f.initial
+        } else if (!p.query && p.chosen !== undefined) {
+          const at = options.findIndex((o) => o.value === p.chosen)
+          if (at >= 0) p.hi = at
+        }
         values[f.key] = options[Math.min(p.hi, options.length - 1)]?.value ?? ""
+        if (p.query) p.chosen = values[f.key]
       } else values[f.key] = s.texts[f.key]?.text ?? ""
       shown.push({ field: f, options, label: labelOf(f, values) })
     }
@@ -150,8 +166,10 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
     if (f.type === "pick") {
       const p = s.picks[f.key]!
       const n = current.options.length
-      if (up || down) p.hi = n ? (Math.min(p.hi, n - 1) + (down ? 1 : n - 1)) % n : 0
-      else if (key.name === "backspace") Object.assign(p, { query: p.query.slice(0, -1), hi: 0 })
+      if (up || down) {
+        p.hi = n ? (Math.min(p.hi, n - 1) + (down ? 1 : n - 1)) % n : 0
+        p.chosen = current.options[p.hi]?.value
+      } else if (key.name === "backspace") Object.assign(p, { query: p.query.slice(0, -1), hi: 0 })
       else if (key.ctrl && key.name === "u") Object.assign(p, { query: "", hi: 0 })
       else if (ch) Object.assign(p, { query: p.query + ch, hi: 0 })
       return
@@ -172,7 +190,8 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
   const labelW = Math.max(...shown.map((s) => s.label.length)) + 2
   const inner = w - 4 - labelW
   const listRows = current.field.type === "pick" ? Math.min(MAX_OPTIONS, Math.max(1, current.options.length)) : 0
-  const h = shown.length + listRows + 5
+  const preview = spec.preview?.(values) ?? []
+  const h = shown.length + listRows + 5 + (preview.length ? preview.length + 1 : 0)
   const hint = at >= quick || at === shown.length - 1 ? "⏎ save" : "⏎ next"
 
   return (
@@ -228,6 +247,12 @@ export function Form({ spec, onClose }: { spec: FormSpec; onClose: () => void })
           </box>
         )
       })}
+      {preview.length ? <box height={1} /> : null}
+      {preview.map((p, i) => (
+        <text key={`preview-${i}`} height={1} fg={p.color ?? C.dim}>
+          {fit("  " + p.text, w - 4)}
+        </text>
+      ))}
       <box height={1} />
       <text fg={error ? C.expense : C.faint} height={1}>
         {error ? `  ${error}` : fit(`  ${hint} · tab move · ^s save · esc cancel`, w - 4)}

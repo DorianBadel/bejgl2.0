@@ -63,7 +63,8 @@ bun start sync https://github.com/DorianBadel/bejgl-data.git    # then on the ot
 ```
 
 Order matters: the device holding your data goes first, and the rest take it over from there. After that there is
-nothing to do; see *Sync between devices* for how it behaves.
+nothing to do; see *Sync between devices* for how it behaves. The same can be done in the app: **Sync** on the
+settings tab (`7`).
 
 ### Updating
 
@@ -86,7 +87,7 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 | | |
 |---|---|
 | `a` `i` `t` | add expense, income, transfer (from anywhere) |
-| `1`–`6`, `tab` | switch tab: home, log, accounts, categories, repeats, people |
+| `1`–`7`, `tab` | switch tab: home, log, accounts, categories, repeats, people, settings |
 | `j` `k` `gg` `G` `^d` `^u` | move |
 | `n` `e` `dd` | new, edit, delete |
 | `u` `^r` | undo, redo |
@@ -97,6 +98,7 @@ Amounts accept `12.5`, `12,50` and sums like `8+4.20`. Dates accept `14`, `14.9`
 | `o` `l` `h` `x` | people: add debt, open debts, back, settle |
 | `c` | accounts: correct a balance |
 | `r` `R` | accounts: set a rate, fetch ECB rates |
+| `T` `R` | settings: test a notification, fetch ECB rates |
 | `?` `q` | help, quit |
 
 In forms: `⏎` next field then save, `tab`/`⇧tab` move, `^s` save now, `esc` cancel, typing filters lists and `↑↓` or
@@ -114,21 +116,48 @@ bejgl add -i 2400 -a Bank -n pay           # money in; -c currency, -d YYYY-MM-D
 ```
 
 Amounts are read the way notifications print them: `120,50`, `1 234.50`, `1.234,50`, `kr 89`. The currency may be
-a code or a symbol, and `kr` is taken as whatever kroner your accounts use. The account is matched loosely by name
-(`dnb` finds "DnB Visa"); when it is missing or matches nothing, the entry goes to the account you last used in
-that currency, or the one you used last at all. Anything that could not be matched is kept and shown so you can
-fix it.
+a code or a symbol, and `kr` is taken as whatever kroner your accounts use. The account is matched first against your
+notification names (see *Settings*: "Vipps" means DnB), then loosely by name (`dnb` finds "DnB Visa"); when it is
+missing or matches nothing, the entry goes to the account you last used in that currency, or the one you used last
+at all. Anything that could not be matched is kept and shown so you can fix it.
 
 What comes in this way is marked `◌ To review` in the log, counted on the home tab, and otherwise counts like any
 expense. `p` on the log jumps to the next one. `e` opens it on the category: category, Enter, note, Enter, and it
 is an ordinary transaction. Saving any edit clears the mark. Delete one with `dd` like anything else.
+
+When the note names a merchant no rule knows yet, saving the review asks **remember this merchant?** with the
+keyword, category and tidied note filled in: Enter remembers it, `esc` skips. The next notification from that
+merchant arrives with its category already set.
 
 ### Charges in another currency
 
 A card in euro charged 600 kr is logged with the amount in kroner and the account in euro, by `bejgl add` or in the
 expense form via the **Currency** field (`tab` reaches it). The account loses the converted amount at the stored
 rate, or what the statement shows when you type it into **Debited**. The log shows both: `600.00 kr` beside
-`−51.72 €`. Editing keeps both.
+`−51.72 €`. Editing keeps both, and moving the entry to another account keeps the currency it was charged in: 3 €
+booked on Wise and moved to DnB stays 3 €, and DnB loses the kroner.
+
+## Settings
+
+The settings tab (`7`) decides how notifications are read, and holds a few preferences. `e` or Enter edits a row,
+`n` adds to the section the cursor is in, `dd` removes a rule. Everything here syncs with the data except the two
+sync rows, which belong to the device.
+
+- **Totals in**: the currency totals and net worth are shown in. Changing it restates the stored rates, so nothing
+  changes value.
+- **New entries on**: the account new expenses and incomes start on, or the one used last.
+- **Sync**: the repository this device syncs through; empty turns sync off. The first round must succeed before the
+  address is kept, and the data that was here is kept as `data.json.before-sync`.
+- **Background sync**: off means bejgl syncs only when you press `S`.
+- **Exchange rates**: one row per currency, `e` to type one, `R` to fetch them all.
+- **Notification names**: account text that means one of your accounts. Matched without regard to case, as the
+  whole text or a word in it (`Vipps *1234`), and ahead of the account names themselves.
+- **Merchants**: a keyword in the note (any case) sets the category, and can replace the note ("EUROSPAR OSLO 1234"
+  becomes "Eurospar"). The longest matching keyword wins, so `eurospar` beats `spar`. **Book as reviewed** skips the
+  `◌` mark, unless the account or currency could not be matched.
+- **Ignore**: a keyword in the note or account text drops the notification; nothing is booked.
+- **Test** (`T`): type what a notification would send and see the account, amount, category and status it would
+  get. Nothing is booked.
 
 ### How it gets in
 
@@ -172,7 +201,7 @@ See `docs/ANDROID_LAUNCHER_INTEGRATION.md` for calling it from another Android a
 
 ## Trends
 
-`l` on the home tab slides from the overview to a chart of income and spending per month, in EUR, and `h` slides back.
+`l` on the home tab slides from the overview to a chart of income and spending per month, in the main currency, and `h` slides back.
 Each month has a green income bar and a red expense bar; the dotted line is the average monthly spend over the months
 shown. `j` and `k` walk the months, `T` jumps back to this month, and the header and the top categories below the chart
 follow the selected month. The chart shows every month since your first transaction, at least a year, as many as fit.
@@ -220,7 +249,8 @@ Everything lives in one JSON file, `~/.bejgl/data.json`. Set `BEJGL_DATA` to kee
 Amounts are stored as integer minor units. Writes are atomic (write, then rename), and each launch leaves a `.bak` copy
 of the last file that loaded cleanly. To share it between devices, see *Sync between devices* below.
 
-All totals are shown in EUR. Rates are stored as units per 1 EUR and only change when you set or fetch them.
+All totals are shown in the main currency, EUR unless changed under *Settings*. Rates are stored as units per 1 of
+it and only change when you set or fetch them.
 
 ## Sync between devices
 

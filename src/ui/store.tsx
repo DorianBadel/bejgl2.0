@@ -1,10 +1,11 @@
 import type { KeyEvent } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
+import { copyFileSync, existsSync } from "node:fs"
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
 import { ingestInbox, readInbox } from "../core/inbox"
 import { merge3, sameData } from "../core/merge"
-import { save } from "../core/storage"
-import { syncOnce, type SyncConfig } from "../core/sync"
+import { dataPath, save } from "../core/storage"
+import { syncOnce, writeConfig, type SyncConfig, type SyncResult } from "../core/sync"
 import type { Data } from "../core/types"
 import { kickDonut } from "./Donut"
 import type { FormSpec } from "./Form"
@@ -33,12 +34,18 @@ export interface SyncState {
   now: () => Promise<void>
   /** Local changes that have not reached the remote yet. */
   dirty: () => boolean
+  /** This device's sync settings; null when sync is off. */
+  config: SyncConfig | null
+  /** Points sync at another repository, or turns it off with null. Kept only if the first round succeeds. */
+  connect: (url: string | null) => Promise<void>
+  /** Background syncing on or off; S always works. */
+  setAuto: (on: boolean) => void
 }
 
 export const StoreContext = createContext<Store>(null as never)
 export const useStore = () => useContext(StoreContext)
 
-export function useStoreState(initial: Data, persist: boolean, syncConfig: SyncConfig | null = null) {
+export function useStoreState(initial: Data, persist: boolean, initialSync: SyncConfig | null = null) {
   const [data, setData] = useState(initial)
   const dataRef = useRef(initial)
   const past = useRef<Data[]>([])
@@ -49,28 +56,23 @@ export function useStoreState(initial: Data, persist: boolean, syncConfig: SyncC
     setToast({ message, tone, id: Date.now() })
   }, [])
 
-  const [syncStatus, setSyncStatus] = useState<SyncStatus>(syncConfig ? "pending" : "off")
+  const [syncConfig, setSyncConfig] = useState(initialSync)
+  const configRef = useRef(initialSync)
+  const auto = () => configRef.current?.auto !== false
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(initialSync ? "pending" : "off")
   const running = useRef<Promise<void> | null>(null)
   const dirty = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const syncNow = useCallback((): Promise<void> => {
-    if (!syncConfig) return Promise.resolve()
-    if (running.current) return running.current
-    if (timer.current) clearTimeout(timer.current)
-    setSyncStatus("syncing")
-    dirty.current = false
-    running.current = syncOnce(syncConfig, () => dataRef.current).then((res) => {
-      running.current = null
-      if (res.status !== "synced") {
-        dirty.current = true
-        setSyncStatus("offline")
-        return
-      }
+  /** Takes in what a round brought back. Returns true when local edits made meanwhile still need to go out. */
+  const absorb = useCallback(
+    (res: Extract<SyncResult, { status: "synced" }>, joining = false): boolean => {
       // edits made while the push was in flight are merged on top, never overwritten
       const movedOn = dataRef.current !== res.snapshot
       const next = movedOn ? merge3(dataRef.current, res.data, res.snapshot).data : res.data
       if (!sameData(next, dataRef.current)) {
+        // joining another repository rewrites this device's data, so what was here is kept beside it
+        if (joining && persist && existsSync(dataPath())) copyFileSync(dataPath(), `${dataPath()}.before-sync`)
         dataRef.current = next
         setData(next)
         if (persist) save(next)
@@ -79,24 +81,97 @@ export function useStoreState(initial: Data, persist: boolean, syncConfig: SyncC
         future.current = []
         if (res.pulled) toast(res.conflicts ? `synced · ${res.conflicts} clash(es), kept this device's` : "synced from your other device", res.conflicts ? "warn" : "ok")
       }
+      return movedOn
+    },
+    [persist, toast],
+  )
+
+  const syncNow = useCallback((): Promise<void> => {
+    const cfg = configRef.current
+    if (!cfg) return Promise.resolve()
+    if (running.current) return running.current
+    if (timer.current) clearTimeout(timer.current)
+    setSyncStatus("syncing")
+    dirty.current = false
+    running.current = syncOnce(cfg, () => dataRef.current).then((res) => {
+      running.current = null
+      if (res.status !== "synced") {
+        dirty.current = true
+        setSyncStatus("offline")
+        return
+      }
+      const movedOn = absorb(res)
+      if (movedOn) dirty.current = true
       setSyncStatus(movedOn ? "pending" : "synced")
       if (movedOn) schedule()
     })
     return running.current
-  }, [syncConfig, persist, toast])
+  }, [absorb])
 
   const schedule = useCallback(() => {
-    if (!syncConfig) return
+    if (!configRef.current) return
     dirty.current = true
     setSyncStatus((s) => (s === "syncing" ? s : "pending"))
     if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => void syncNow(), 3000)
-  }, [syncConfig, syncNow])
+    if (auto()) timer.current = setTimeout(() => void syncNow(), 3000)
+  }, [syncNow])
 
   useEffect(() => {
-    void syncNow()
+    if (auto()) void syncNow()
     return () => void (timer.current && clearTimeout(timer.current))
   }, [])
+
+  const connect = useCallback(
+    async (url: string | null) => {
+      if (!persist) return toast("sync cannot be set up here", "warn")
+      if (running.current) await running.current
+      if (timer.current) clearTimeout(timer.current)
+      const previous = configRef.current
+      // the clone and merge base belong to the old repository: merging against them would read
+      // everything the new one lacks as deleted, so they go before anything else happens
+      writeConfig(null)
+      configRef.current = null
+      setSyncConfig(null)
+      if (!url) {
+        setSyncStatus("off")
+        return toast("sync is off on this device · your data is untouched")
+      }
+      const cfg: SyncConfig = { url, ...(previous?.auto === false ? { auto: false } : {}) }
+      setSyncStatus("syncing")
+      toast("connecting…")
+      const res = await syncOnce(cfg, () => dataRef.current)
+      if (res.status !== "synced") {
+        if (previous) writeConfig(previous)
+        configRef.current = previous
+        setSyncConfig(previous)
+        setSyncStatus(previous ? "offline" : "off")
+        return toast(`could not sync with that address: ${res.message}`, "warn")
+      }
+      writeConfig(cfg)
+      configRef.current = cfg
+      setSyncConfig(cfg)
+      const movedOn = absorb(res, true)
+      setSyncStatus(movedOn ? "pending" : "synced")
+      if (movedOn) schedule()
+      if (!res.pulled) toast("sync is on")
+    },
+    [persist, toast, absorb, schedule],
+  )
+
+  const setAuto = useCallback(
+    (on: boolean) => {
+      const cfg = configRef.current
+      if (!cfg) return
+      const next: SyncConfig = { url: cfg.url, ...(on ? {} : { auto: false }) }
+      if (persist) writeConfig(next)
+      configRef.current = next
+      setSyncConfig(next)
+      if (on && dirty.current) void syncNow()
+      if (!on && timer.current) clearTimeout(timer.current)
+      toast(on ? "syncing in the background" : "background sync off · S syncs")
+    },
+    [persist, syncNow, toast],
+  )
 
   const apply = useCallback(
     (next: Data) => {
@@ -117,10 +192,11 @@ export function useStoreState(initial: Data, persist: boolean, syncConfig: SyncC
       if (!files.length) return
       const res = ingestInbox(dataRef.current, files)
       if (res.added) {
+        const waiting = res.data.transactions.filter((t) => t.pending).length - dataRef.current.transactions.filter((t) => t.pending).length
         apply(res.data)
         kickDonut()
-        toast(`${res.added} came in · p on the log to review`)
-      }
+        toast(`${res.added} came in${waiting > 0 ? " · p on the log to review" : " · filed by your rules"}${res.ignored ? ` · ${res.ignored} ignored` : ""}`)
+      } else if (res.ignored) toast(`${res.ignored} notification${res.ignored > 1 ? "s" : ""} ignored by your rules`)
       res.clear()
       if (res.problems.length) toast(`could not book: ${res.problems[0]}`, "warn")
     }, 2000)
@@ -161,7 +237,7 @@ export function useStoreState(initial: Data, persist: boolean, syncConfig: SyncC
     toast("redone")
   }, [apply, toast])
 
-  const sync: SyncState = { status: syncStatus, now: syncNow, dirty: () => dirty.current || !!running.current }
+  const sync: SyncState = { status: syncStatus, now: syncNow, dirty: () => dirty.current || !!running.current, config: syncConfig, connect, setAuto }
   return { data, commit, undo, redo, toast, toastState, sync }
 }
 

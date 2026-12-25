@@ -4,7 +4,7 @@
 import { emptyData } from "./ledger"
 import type { Data } from "./types"
 
-const COLLECTIONS = ["accounts", "categories", "transactions", "recurring", "people", "debts", "recurringDebts"] as const
+const COLLECTIONS = ["accounts", "categories", "transactions", "recurring", "people", "debts", "recurringDebts", "aliases", "merchants", "ignores"] as const
 
 /** Stable JSON: key order must not make equal records look different. */
 export function canonical(value: unknown): string {
@@ -58,6 +58,7 @@ export function merge3(local: Data, remote: Data, base: Data | null): { data: Da
     conflicts += res.conflicts
   }
   data.mainCurrency = mergeValue(local.mainCurrency, remote.mainCurrency, base ? b.mainCurrency : undefined)
+  data.defaultAccountId = mergeValue(local.defaultAccountId, remote.defaultAccountId, base ? b.defaultAccountId : undefined)
   data.ratesUpdated = mergeValue(local.ratesUpdated, remote.ratesUpdated, base ? b.ratesUpdated : undefined)
   data.rates = {}
   for (const cur of new Set([...Object.keys(local.rates), ...Object.keys(remote.rates ?? {})])) {

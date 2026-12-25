@@ -121,6 +121,8 @@ test("people: add a person and a debt, settle it", async () => {
   expect(settle).toContain("nowhere")
   await keys.typeText("cash")
   await keys.pressEnter()
+  // back to the list of people, which a narrow pane shows instead of the debts
+  await keys.pressKey("h")
   expect(await frame("settled")).toContain("even")
   // the settlement is its own log row, and editing it reopens the debt on the settlement fields
   await keys.pressKey("2")
@@ -367,6 +369,11 @@ test("an expense booked from a notification stands out, p finds it, and editing 
   await keys.typeText("gro")
   await keys.pressEnter()
   await keys.pressEnter()
+  // nothing knew "Rema" yet, so the review offers to remember it; esc skips
+  const offer = await frame("remember?")
+  expect(offer).toContain("remember this merchant?")
+  expect(offer).toContain("rema")
+  await keys.pressEscape()
   const after = await frame("reviewed")
   expect(after).toContain("1 to review")
   expect(after).toContain("Groceries")
@@ -401,6 +408,121 @@ test("a charge in another currency than the account's converts at the rate, or t
   const edit = await frame("edit")
   expect(edit).toContain("600.00 kr")
   expect(edit).toContain("52.00")
+  await keys.pressEscape()
+  renderer.destroy()
+})
+
+/** Wise in euro and DnB in kroner, with Vipps known as DnB and Eurospar as groceries. */
+function rulesData(): Data {
+  const d = seedData()
+  d.accounts = [
+    { id: "wise", name: "Wise", currency: "EUR", initial: 100_00 },
+    { id: "dnb", name: "DnB", currency: "NOK", initial: 1000_00 },
+  ]
+  d.rates = { ...d.rates, NOK: 10 }
+  return d
+}
+
+test("moving a reviewed expense to an account in another currency keeps what it was charged in", async () => {
+  // 3 € came in on Wise; it was really paid from DnB, which only holds kroner
+  const d = ingest(rulesData(), { id: "in-1", amount: "3", currency: "EUR", account: "Wise", note: "coffee", at: new Date().toISOString() })
+  const { keys, frame, renderer, mockInput } = await boot(100, 30, d)
+  const tab = () => act(async () => void (mockInput.pressTab(), await Bun.sleep(5)))
+  await keys.pressKey("2")
+  await keys.pressKey("p")
+  await keys.pressKey("e")
+  await tab() // category -> note
+  await tab() // date
+  await tab() // account
+  await keys.typeText("dnb")
+  const form = await frame("moved to DnB")
+  expect(form).toContain("3.00 €")
+  expect(form).toMatch(/Currency\s+EUR/)
+  expect(form).toContain("≈ 30.00 kr")
+  await keys.pressKey("s", { ctrl: true })
+  await keys.pressEscape() // skip "remember this merchant?"
+  const log = await frame("log")
+  expect(log).toContain("3.00 €")
+  expect(log).toContain("−30.00 kr")
+  renderer.destroy()
+})
+
+test("settings: name Vipps as DnB and see a notification read with it in the test box", async () => {
+  const { keys, frame, renderer } = await boot(60, 40, rulesData())
+  await keys.pressKey("7")
+  const settings = await frame("settings")
+  expect(settings).toContain("Totals in")
+  expect(settings).toContain("notification names")
+  expect(settings).toContain("merchants")
+  // n from anywhere in general adds a notification name
+  await keys.pressKey("n")
+  expect(await frame("alias form")).toContain("new notification name")
+  await keys.typeText("Vipps")
+  await keys.pressEnter()
+  await keys.typeText("dnb")
+  await keys.pressEnter()
+  expect(await frame("alias saved")).toContain("→ DnB")
+
+  await keys.pressKey("T")
+  await keys.typeText("3")
+  await keys.pressEnter()
+  await keys.typeText("EUR")
+  await keys.pressEnter()
+  await keys.typeText("Vipps")
+  await keys.pressEnter()
+  await keys.typeText("EUROSPAR OSLO")
+  const test = await frame("test box")
+  expect(test).toContain("account   DnB")
+  expect(test).toContain('name "Vipps"')
+  expect(test).toContain("−30.00 kr")
+  expect(test).toContain("3.00 € charged")
+  expect(test).toContain("none matched")
+  expect(test).toContain("◌ waits for review")
+  await keys.pressEscape()
+  renderer.destroy()
+})
+
+test("reviewing teaches a merchant: the next notification from it is filed by itself", async () => {
+  const at = (s: number) => new Date(Date.now() - s * 1000).toISOString()
+  const d = ingest(rulesData(), { id: "in-1", amount: "34,50", account: "DnB", note: "EUROSPAR OSLO 1234", at: at(10) })
+  const { keys, frame, renderer, mockInput } = await boot(60, 40, d)
+  const tab = () => act(async () => void (mockInput.pressTab(), await Bun.sleep(5)))
+  await keys.pressKey("2")
+  await keys.pressKey("p")
+  await keys.pressKey("e")
+  await keys.typeText("gro")
+  await keys.pressEnter()
+  await keys.pressKey("u", { ctrl: true })
+  await keys.typeText("Eurospar")
+  await keys.pressEnter()
+  const offer = await frame("offer")
+  expect(offer).toContain("remember this merchant?")
+  expect(offer).toContain("eurospar")
+  expect(offer).toContain("Groceries")
+  expect(offer).toContain("Eurospar") // the tidied note becomes the rule's
+  for (let i = 0; i < 3; i++) await tab() // keyword -> category -> note -> then
+  await keys.typeText("book")
+  await keys.pressKey("s", { ctrl: true })
+  await keys.pressKey("7")
+  const settings = await frame("rule listed")
+  expect(settings).toContain("eurospar")
+  expect(settings).toContain("→ Groceries")
+  expect(settings).toContain("✓ auto")
+  renderer.destroy()
+})
+
+test("settings: new entries can start on a chosen account instead of the one used last", async () => {
+  const { keys, frame, renderer } = await boot(60, 40, rulesData())
+  await keys.pressKey("7")
+  await keys.pressKey("j")
+  await keys.pressKey("e")
+  expect(await frame("default form")).toContain("new entries start on")
+  await keys.typeText("dnb")
+  await keys.pressEnter()
+  expect(await frame("default set")).toMatch(/New entries on\s+DnB/)
+  await keys.pressKey("a")
+  const form = await frame("expense form")
+  expect(form).toMatch(/Account\s+DnB/)
   await keys.pressEscape()
   renderer.destroy()
 })

@@ -5,7 +5,7 @@
 // idempotent however many times the folder is read.
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { ingest } from "./ledger"
+import { ingest, matchIgnore } from "./ledger"
 import { dataPath } from "./storage"
 import type { Data, IntakeEntry } from "./types"
 
@@ -53,16 +53,23 @@ export function readInbox(): InboxFile[] {
 }
 
 /**
- * Books the inbox onto `d`. Entries that cannot be booked (an unreadable amount, no accounts yet)
+ * Books the inbox onto `d`, skipping what an ignore rule drops. Entries that cannot be booked (an unreadable amount, no accounts yet)
  * are set aside as `.bad` rather than retried forever; the caller saves the data and then `clear`s.
  */
-export function ingestInbox(d: Data, files: InboxFile[] = readInbox()): { data: Data; added: number; problems: string[]; clear: () => void } {
+export function ingestInbox(d: Data, files: InboxFile[] = readInbox()): { data: Data; added: number; ignored: number; problems: string[]; clear: () => void } {
   let data = d
   let added = 0
+  let ignored = 0
   const problems: string[] = []
   const done: string[] = []
   for (const f of files) {
     try {
+      // dropped by an ignore rule in settings: nothing is booked and the file goes
+      if (!data.transactions.some((t) => t.id === f.entry.id) && matchIgnore(data, f.entry)) {
+        ignored++
+        done.push(f.path)
+        continue
+      }
       const next = ingest(data, f.entry)
       if (next !== data) added++
       data = next
@@ -72,7 +79,7 @@ export function ingestInbox(d: Data, files: InboxFile[] = readInbox()): { data: 
       renameSync(f.path, `${f.path}.bad`)
     }
   }
-  return { data, added, problems, clear: () => done.forEach((p) => rmSync(p, { force: true })) }
+  return { data, added, ignored, problems, clear: () => done.forEach((p) => rmSync(p, { force: true })) }
 }
 
 // ── app lock: lets the command line tell whether the app has the data open ──
